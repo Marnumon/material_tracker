@@ -76,6 +76,28 @@ def test_build_html_contains_key_sections() -> None:
     assert "<script" not in html
 
 
+def test_jump_row_is_flagged_in_diff_table() -> None:
+    """数量突变项在增减表里整行标黄并附原因。"""
+    result = _result()
+    result["increased"] = [
+        {
+            "material_id": "睡铃",
+            "before": 22818,
+            "after": 77838,
+            "delta": 55020,
+            "status": "needs_review",
+            "reason": "数量突变：22818 -> 77838（放大 3.4 倍），疑似末位误读，待人工复核",
+        }
+    ]
+    html = report.build_html(
+        "t1", result, _snap("before"), _snap("after"), "now"
+    )
+    assert 'class="jump"' in html
+    assert "突变待核" in html
+    assert "3.4 倍" in html
+    assert "&lt;" not in html or "数量突变" in html  # 原因正常渲染
+
+
 def test_build_html_escapes_material_name() -> None:
     """材料名含尖括号时被转义，不破坏 HTML 结构。"""
     html = report.build_html(

@@ -24,6 +24,12 @@ from models.schema import (
 _COMPLETE = "complete"
 # 数量低于该值的无法比较项影响可忽略，标低醒目级别。
 _LOW_QUANTITY_MAX = 100
+# 数量突变校验：双边都存在的材料，若前后倍数 >= 该阈值且基数足够大，
+# 则视为疑似 OCR 误读（如末位多读一位导致的 3~4 倍放大），标待复核。
+# 真实采集增长在三个真实任务里最高仅 1.34 倍，2.0 留足裕度。
+_JUMP_RATIO = 2.0
+# 基数下限：小额数量翻倍（如 3->9）是正常波动，不值得标待复核。
+_JUMP_BASE_MIN = 1000
 
 
 def _severity(present_in: str, quantity: int) -> str:
@@ -36,6 +42,26 @@ def _severity(present_in: str, quantity: int) -> str:
     if quantity < _LOW_QUANTITY_MAX:
         return SEVERITY_LOW
     return SEVERITY_HIGH if present_in == "before" else SEVERITY_MEDIUM
+
+
+def _jump_reason(b: int, a: int) -> str:
+    """前后数量突变时返回复核原因，否则返回空串。
+
+    只处理双边都存在的材料（单边缺失归零由 unmatched 逻辑负责）。
+    倍数按 max/min 计算，增长和骤减都覆盖；基数取较小值，避免小额翻倍误报。
+    """
+    low = min(b, a)
+    high = max(b, a)
+    if low < _JUMP_BASE_MIN or low <= 0:
+        return ""
+    if high / low < _JUMP_RATIO:
+        return ""
+    ratio = high / low
+    direction = "放大" if a > b else "骤减"
+    return (
+        f"数量突变：{b} -> {a}（{direction} {ratio:.1f} 倍），"
+        "疑似末位误读，待人工复核"
+    )
 
 
 def _quantity_map(snapshot: InventorySnapshot) -> dict[str, int]:
@@ -112,8 +138,18 @@ def compare_snapshots(
         delta = a - b
         if delta == 0:
             continue
+        # 双边都存在时才做突变校验；单边缺失归零/新增由 unmatched 逻辑处理。
+        jump_reason = ""
+        if in_before and in_after:
+            jump_reason = _jump_reason(b, a)
         result.net.append(
-            Difference(material_id=material_id, before=b, after=a, delta=delta)
+            Difference(
+                material_id=material_id,
+                before=b,
+                after=a,
+                delta=delta,
+                reason=jump_reason,
+            )
         )
         if delta > 0:
             result.increased.append(result.net[-1])
@@ -126,15 +162,24 @@ def compare_snapshots(
     result.increased.sort(key=by_magnitude)
     result.decreased.sort(key=by_magnitude)
 
-    # 待复核来自两处：快照本身含待复核项，或出现无法可靠比较的单边材料。
+    # 待复核来自三处：快照本身含待复核项、无法可靠比较的单边材料、
+    # 以及双边数量的突变（疑似 OCR 末位误读）。
+    jumps = [d for d in result.net if d.reason]
     review = (
         before.completeness == "needs_review"
         or after.completeness == "needs_review"
         or bool(result.unmatched)
+        or bool(jumps)
     )
-    status = STATUS_NEEDS_REVIEW if review else STATUS_OK
+    global_status = STATUS_NEEDS_REVIEW if review else STATUS_OK
+    # 快照级待复核或突变项都标 needs_review；其余项在整体可信时才标 ok。
+    # 突变项即使两轮都 complete 也要单独标待复核，不随大流标 ok。
     for diff in result.net:
-        diff.status = status
+        diff.status = (
+            STATUS_NEEDS_REVIEW
+            if diff.reason or global_status == STATUS_NEEDS_REVIEW
+            else STATUS_OK
+        )
     result.completeness = "needs_review" if review else "complete"
     reasons: list[str] = []
     if before.completeness == "needs_review" or after.completeness == "needs_review":
@@ -144,6 +189,10 @@ def compare_snapshots(
             f"{len(result.unmatched)} 种材料仅存于单轮且该轮快照不可信，"
             "未当作 0，列为无法比较"
         )
+    if jumps:
+        names = "、".join(d.material_id for d in jumps[:5])
+        more = f" 等 {len(jumps)} 项" if len(jumps) > 5 else ""
+        reasons.append(f"数量突变疑似误读：{names}{more}，数值保留待人工复核")
     result.failure_reason = "；".join(reasons)
     return result
 

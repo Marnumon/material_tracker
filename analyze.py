@@ -113,9 +113,10 @@ def _print_comparison(result: ComparisonResult) -> None:
     for label, items in (("增加", result.increased), ("减少", result.decreased)):
         for diff in items[:20]:
             sign = "+" if diff.delta > 0 else ""
+            flag = "  ⚠数量突变待复核" if diff.reason else ""
             print(
                 f"  [{label}] {diff.material_id}: "
-                f"{diff.before} -> {diff.after} ({sign}{diff.delta})"
+                f"{diff.before} -> {diff.after} ({sign}{diff.delta}){flag}"
             )
         if len(items) > 20:
             print(f"  [{label}] 其余 {len(items) - 20} 项见结果文件")

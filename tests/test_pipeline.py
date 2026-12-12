@@ -4,6 +4,7 @@ import numpy as np
 
 from inventory import pipeline
 from models.schema import (
+    STATUS_NEEDS_REVIEW,
     STATUS_OK,
     IdentityResult,
     InventorySnapshot,
@@ -99,6 +100,46 @@ def test_real_zero_kept_when_missing_side_complete() -> None:
         ("短木莲", 856, 0, -856)
     ]
     assert result.completeness == "complete"
+
+
+def test_quantity_jump_flagged_even_when_snapshots_complete() -> None:
+    """大数放大被标突变待复核；两轮都 complete 也触发整体 needs_review。"""
+    before = _snapshot("t1", "before", {"睡铃": (22818, 1), "蜂窝": (1000, 1)})
+    after = _snapshot("t1", "after", {"睡铃": (77838, 1), "蜂窝": (1040, 1)})
+
+    result = comparator.compare_snapshots(before, after)
+
+    assert result.completeness == "needs_review"
+    jump = next(d for d in result.net if d.material_id == "睡铃")
+    assert jump.status == STATUS_NEEDS_REVIEW
+    assert "数量突变" in jump.reason and "3.4 倍" in jump.reason
+    # 正常小额变化不被误标
+    normal = next(d for d in result.net if d.material_id == "蜂窝")
+    assert normal.status == STATUS_NEEDS_REVIEW  # 整体 needs_review 时随大流
+    assert normal.reason == ""
+    assert "数量突变疑似误读" in result.failure_reason
+
+
+def test_quantity_jump_covers_sudden_drop() -> None:
+    """骤减同样算突变（末位漏读导致的大幅缩水）。"""
+    before = _snapshot("t1", "before", {"向阳花": (13848, 1)})
+    after = _snapshot("t1", "after", {"向阳花": (3448, 1)})
+
+    result = comparator.compare_snapshots(before, after)
+
+    drop = result.decreased[0]
+    assert "骤减" in drop.reason
+    assert drop.status == STATUS_NEEDS_REVIEW
+
+
+def test_small_or_moderate_changes_not_flagged_as_jump() -> None:
+    """小额翻倍与真实温和增长都不算突变。"""
+    from modules.comparator import _jump_reason
+
+    assert _jump_reason(3, 9) == ""       # 小额翻倍：基数不足
+    assert _jump_reason(500, 1200) == ""  # 基数不足下限
+    assert _jump_reason(10000, 13400) == ""  # 1.34 倍：真实增长裕度内
+    assert _jump_reason(1000, 2000) != ""    # 恰好 2.0 倍：命中
 
 
 def test_incomplete_snapshot_not_compared() -> None:

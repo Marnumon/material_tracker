@@ -76,6 +76,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr.sev-high td:first-child { border-left: 4px solid #d93025; }
 tr.sev-medium td:first-child { border-left: 4px solid #e5a100; }
 tr.sev-low td:first-child { border-left: 4px solid #c4c7c5; }
+tr.jump td:first-child { border-left: 4px solid #e5a100; background: #fffdf5; }
+.jump-reason { color: #a86400; font-size: 12px; margin-top: 3px; }
 tr:last-child td { border-bottom: none; }
 .up { color: #b3261e; font-weight: 600; }
 .down { color: #137333; font-weight: 600; }
@@ -185,8 +187,15 @@ def _diff_table(items: list[dict[str, Any]], label: str, up: bool) -> str:
         delta = int(item.get("delta", 0))
         cls = "up" if up else "down"
         sign = "+" if up else ""
+        reason = item.get("reason", "")
+        # 数量突变（疑似 OCR 误读）的行整行标黄，并附原因，避免被当成真实变化采信。
+        row_cls = ' class="jump"' if reason else ""
+        flag = ' <span class="badge needs_review">突变待核</span>' if reason else ""
+        reason_cell = (
+            f'<div class="jump-reason">⚠ {_e(reason)}</div>' if reason else ""
+        )
         rows.append(
-            f"<tr><td>{_e(item.get('material_id', ''))}</td>"
+            f"<tr{row_cls}><td>{_e(item.get('material_id', ''))}{flag}{reason_cell}</td>"
             f"<td class='num'>{_fmt(item.get('before', 0))}</td>"
             f"<td class='num'>{_fmt(item.get('after', 0))}</td>"
             f"<td class='num {cls}'>{sign}{_fmt(delta)}</td></tr>"

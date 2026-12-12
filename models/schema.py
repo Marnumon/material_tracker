@@ -118,13 +118,18 @@ class InventorySnapshot:
 
 @dataclass
 class Difference:
-    """单种材料的前后变化。"""
+    """单种材料的前后变化。
+
+    status=needs_review 且 reason 非空时，表示这项变化幅度异常（疑似 OCR
+    误读），数值仍保留但不建议直接采信，需人工复核。
+    """
 
     material_id: str
     before: int
     after: int
     delta: int
     status: str = STATUS_OK
+    reason: str = ""
 
 
 @dataclass
