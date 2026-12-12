@@ -23,6 +23,23 @@ def _analysis(tmp_path, result=None, before=None, after=None):
     return str(tmp_path)
 
 
+def _write_report_data(analysis_dir, final, before, after, corrections, raw):
+    storage.save_raw(
+        {
+            "schema_version": "0.1.0",
+            "kind": "report_data",
+            "payload": {
+                "task_id": "t1",
+                "generated_at": "2026-12-12 22:00:00",
+                "final": {"before": before, "after": after, "comparison": final},
+                "raw": {"before": before, "after": after, "comparison": raw},
+                "corrections": corrections,
+            },
+        },
+        os.path.join(analysis_dir, "report_data.json"),
+    )
+
+
 def _result(unmatched=None):
     return {
         "task_id": "t1",
@@ -137,7 +154,7 @@ def test_unmatched_sorted_by_severity_then_quantity() -> None:
         _snap("after"),
         "now",
     )
-    assert html.index("高大") < html.index("高小") < html.index(">低<")
+    assert html.index("高大") < html.index("高小") < html.index(">低 ")
 
 
 def test_generate_report_missing_json_returns_none(tmp_path) -> None:
@@ -149,6 +166,109 @@ def test_generate_report_writes_html(tmp_path) -> None:
     path = report.generate_report("t1", directory)
     assert path is not None and os.path.isfile(path)
     assert "材料库存差值报告" in open(path, encoding="utf-8").read()
+
+
+def test_build_html_marks_user_corrected_material_and_keeps_raw() -> None:
+    """最终值带用户修正来源，同时保留原始识别汇总提示。"""
+    final = _result()
+    final["increased"] = [
+        {"material_id": "wood", "before": 100, "after": 110, "delta": 10}
+    ]
+    before = _snap("before")
+    before["materials"] = {
+        "wood": {
+            "material_id": "wood",
+            "quantity": 110,
+            "stack_count": 1,
+            "source": "user",
+            "original": {"quantity": 100},
+        }
+    }
+    after = _snap("after")
+    after["materials"] = {}
+    corrections = {
+        "applied": [
+            {
+                "id": "c1",
+                "type": "set_material",
+                "phase": "before",
+                "material_id": "wood",
+                "quantity": 110,
+                "original": {"quantity": 100},
+                "reason": "人工核对",
+            }
+        ],
+        "skipped": [],
+        "invalid": [],
+    }
+
+    html = report.build_html(
+        "t1",
+        final,
+        before,
+        after,
+        "now",
+        corrections=corrections,
+        data_source="report_data",
+        raw_comparison=_result(),
+    )
+    assert "统一 final 数据" in html
+    assert "用户修正" in html
+    assert "100 → 110" in html
+    assert "人工核对" in html
+    assert "原始识别保留" in html
+
+
+def test_generate_report_prefers_report_data_final(tmp_path) -> None:
+    """report.html 优先显示 report_data.json 的 final，而非原始 comparison。"""
+    directory = _analysis(tmp_path, _result(), _snap("before"), _snap("after"))
+    final = _result()
+    final["increased"] = [
+        {"material_id": "蜂窝", "before": 100, "after": 150, "delta": 50}
+    ]
+    final_before = _snap("before")
+    final_before["materials"]["蜂窝"]["source"] = "user"
+    final_before["materials"]["蜂窝"]["original"] = {"quantity": 100}
+    corrections = {
+        "applied": [
+            {
+                "id": "c1",
+                "type": "set_material",
+                "phase": "before",
+                "material_id": "蜂窝",
+                "quantity": 150,
+                "original": {"quantity": 100},
+                "reason": "用户改数",
+            }
+        ],
+        "skipped": [],
+        "invalid": [],
+    }
+    _write_report_data(
+        directory, final, final_before, _snap("after"), corrections, _result()
+    )
+
+    path = report.generate_report("t1", directory)
+    assert path is not None
+    text = open(path, encoding="utf-8").read()
+    assert "统一 final 数据" in text
+    assert "用户修正" in text
+    assert "100 → 150" in text
+    assert "+50" in text
+    assert "用户改数" in text
+
+
+def test_generate_report_falls_back_when_report_data_corrupt(tmp_path) -> None:
+    """report_data.json 损坏时回退三份原始 JSON，不中断报告生成。"""
+    directory = _analysis(tmp_path, _result(), _snap("before"), _snap("after"))
+    with open(os.path.join(directory, "report_data.json"), "w", encoding="utf-8") as fh:
+        fh.write("{broken")
+
+    path = report.generate_report("t1", directory)
+    assert path is not None
+    text = open(path, encoding="utf-8").read()
+    assert "原始 JSON" in text
+    assert "材料库存差值报告" in text
 
 
 def test_main_missing_task_returns_2(monkeypatch) -> None:

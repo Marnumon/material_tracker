@@ -5,10 +5,13 @@
     python report.py --task-id 20261212_163000  # 指定任务
     python report.py --task-id X --output DIR   # 自定义输出目录
 
-读取 data/tasks/<task_id>/analysis/ 下的三个 JSON，生成自包含 report.html：
+优先读取 data/tasks/<task_id>/analysis/report_data.json 的 final 数据；
+若该文件缺失或损坏，回退到三个原始 JSON。生成自包含 report.html：
 内联 CSS、无外部依赖、离线可看。只读 JSON，不修改分析结果。
 
 展示重点：
+- 最终展示使用 report_data.json 的 final 数据，原始识别结果仍保留在页面里；
+  用户修正项会标注来源，修正记录单独列出，可追溯原始值。
 - 无法比较的材料（需人工复核）是最强视觉焦点，按 high/medium/low 分级；
   这些项没有被当成 0，不计入增减。
 - 增加/减少用数字色区分（增加红、减少绿，符合中文阅读习惯）。
@@ -60,6 +63,10 @@ h2 { font-size: 17px; margin: 0 0 14px; font-weight: 600; }
 .badge.high { background: #fdecea; color: #b3261e; }
 .badge.medium { background: #fef3e0; color: #a86400; }
 .badge.low { background: #eef0f3; color: #5f6368; }
+.badge.user { background: #e8f0fe; color: #1967d2; }
+.badge.machine { background: #eef0f3; color: #5f6368; }
+.badge.final { background: #e6f4ea; color: #137333; }
+.origins { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .metric {
   background: #fff; border: 1px solid #e5e7eb; border-radius: 12px;
@@ -117,6 +124,58 @@ def _completeness_badge(value: str) -> str:
     )
 
 
+def _source_badge(source: str) -> str:
+    key = "user" if source == "user" else "machine"
+    label = "用户修正" if key == "user" else "机器识别"
+    return f'<span class="badge {key}">{label}</span>'
+
+
+def _data_source_badge(data_source: str) -> str:
+    if data_source == "report_data":
+        return '<span class="badge final">统一 final 数据</span>'
+    return '<span class="badge machine">原始 JSON</span>'
+
+
+def _material_sources(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    applied: list[dict[str, Any]] | None,
+) -> dict[str, str]:
+    """标记材料最终值是否来自用户修正；原始快照不带 source 时视为机器识别。"""
+    sources: dict[str, str] = {}
+    for snap in (before, after):
+        materials = snap.get("materials", {})
+        if not isinstance(materials, dict):
+            continue
+        for material_id, value in materials.items():
+            if isinstance(value, dict) and value.get("source") == "user":
+                sources[str(material_id)] = "user"
+    for item in applied or []:
+        if not isinstance(item, dict):
+            continue
+        material_id = item.get("material_id")
+        if material_id:
+            sources[str(material_id)] = "user"
+    return sources
+
+
+def _raw_comparison_note(
+    raw: dict[str, Any] | None,
+    final: dict[str, Any],
+) -> str:
+    """原始识别证据保留提示；无修正时 raw 与 final 相同，不显示。"""
+    if not isinstance(raw, dict) or not raw or raw == final:
+        return ""
+    increased = len(raw.get("increased", []))
+    decreased = len(raw.get("decreased", []))
+    unmatched = len(raw.get("unmatched", []))
+    return (
+        '<div class="note">原始识别保留：增加 '
+        f"{increased} / 减少 {decreased} / 无法比较 {unmatched}"
+        "；下方差值表展示的是用户修正后的最终结果。</div>"
+    )
+
+
 def _metrics_html(result: dict[str, Any]) -> str:
     increased = len(result.get("increased", []))
     decreased = len(result.get("decreased", []))
@@ -134,7 +193,10 @@ def _metrics_html(result: dict[str, Any]) -> str:
     """
 
 
-def _unmatched_html(result: dict[str, Any]) -> str:
+def _unmatched_html(
+    result: dict[str, Any],
+    sources: dict[str, str] | None = None,
+) -> str:
     items = list(result.get("unmatched", []))
     items.sort(
         key=lambda u: (
@@ -155,10 +217,12 @@ def _unmatched_html(result: dict[str, Any]) -> str:
         if severity not in SEVERITY_LABEL:
             severity = "low"
         side = "BEFORE" if item.get("present_in") == "before" else "AFTER"
+        material_id = str(item.get("material_id", ""))
+        source = (sources or {}).get(material_id, "machine")
         rows.append(
             f'<tr class="sev-{severity}">'
             f'<td><span class="badge {severity}">{SEVERITY_LABEL[severity]}</span></td>'
-            f"<td>{_e(item.get('material_id', ''))}</td>"
+            f"<td>{_e(material_id)} {_source_badge(source)}</td>"
             f"<td>仅 {side}</td>"
             f"<td class='num'>{_fmt(item.get('quantity', 0))}</td>"
             f"<td class='reason'>{_e(item.get('reason', ''))}</td>"
@@ -177,7 +241,12 @@ def _unmatched_html(result: dict[str, Any]) -> str:
     """
 
 
-def _diff_table(items: list[dict[str, Any]], label: str, up: bool) -> str:
+def _diff_table(
+    items: list[dict[str, Any]],
+    label: str,
+    up: bool,
+    sources: dict[str, str] | None = None,
+) -> str:
     if not items:
         return (
             f'<h2>{label}</h2><div class="empty">无</div>'
@@ -194,8 +263,10 @@ def _diff_table(items: list[dict[str, Any]], label: str, up: bool) -> str:
         reason_cell = (
             f'<div class="jump-reason">⚠ {_e(reason)}</div>' if reason else ""
         )
+        material_id = str(item.get("material_id", ""))
+        source = (sources or {}).get(material_id, "machine")
         rows.append(
-            f"<tr{row_cls}><td>{_e(item.get('material_id', ''))}{flag}{reason_cell}</td>"
+            f"<tr{row_cls}><td>{_e(material_id)} {_source_badge(source)}{flag}{reason_cell}</td>"
             f"<td class='num'>{_fmt(item.get('before', 0))}</td>"
             f"<td class='num'>{_fmt(item.get('after', 0))}</td>"
             f"<td class='num {cls}'>{sign}{_fmt(delta)}</td></tr>"
@@ -206,6 +277,80 @@ def _diff_table(items: list[dict[str, Any]], label: str, up: bool) -> str:
       <thead><tr><th>材料</th><th class="num">BEFORE</th><th class="num">AFTER</th><th class="num">变化</th></tr></thead>
       <tbody>{''.join(rows)}</tbody>
     </table>
+    """
+
+
+def _corrections_html(corrections: dict[str, Any] | None) -> str:
+    """单独列出用户修正、跳过项与无效项，保证最终展示可追溯。"""
+    data = corrections or {}
+    applied = data.get("applied", []) or []
+    skipped = data.get("skipped", []) or []
+    invalid = data.get("invalid", []) or []
+    if not any((applied, skipped, invalid)):
+        return """
+        <div class="card">
+          <h2>修正记录</h2>
+          <div class="empty">无用户修正；当前展示值全部来自机器识别。</div>
+        </div>
+        """
+
+    rows: list[str] = []
+    for item in applied:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type", ""))
+        phase = str(item.get("phase", ""))
+        material_id = str(item.get("material_id", ""))
+        if kind == "set_material":
+            original = item.get("original")
+            if isinstance(original, dict) and original.get("quantity") is not None:
+                original_text = _fmt(original.get("quantity", 0))
+            else:
+                original_text = "未识别"
+            detail = (
+                f"阶段 {phase} · {material_id}："
+                f"{original_text} → {_fmt(item.get('quantity', 0))}"
+            )
+        elif kind == "remove_material":
+            detail = f"阶段 {phase} · {material_id}：已删除"
+        else:
+            detail = f"阶段 {phase} · {material_id}：{kind}"
+        rows.append(
+            f"<tr><td>{_source_badge('user')}</td><td>{_e(detail)}</td>"
+            f'<td class="reason">{_e(item.get("reason", ""))}</td></tr>'
+        )
+
+    for item in skipped:
+        if not isinstance(item, dict):
+            continue
+        detail = (
+            f"阶段 {item.get('phase', '')} · {item.get('material_id', '')}："
+            "修正未应用"
+        )
+        rows.append(
+            '<tr><td><span class="badge needs_review">已跳过</span></td>'
+            f"<td>{_e(detail)}</td>"
+            f'<td class="reason">{_e(item.get("reason", ""))}</td></tr>'
+        )
+
+    for item in invalid:
+        if not isinstance(item, dict):
+            continue
+        detail = f"第 {item.get('index', '')} 项修正无效"
+        rows.append(
+            '<tr><td><span class="badge high">无效</span></td>'
+            f"<td>{_e(detail)}</td>"
+            f'<td class="reason">{_e(item.get("reason", ""))}</td></tr>'
+        )
+
+    return f"""
+    <div class="card">
+      <h2>修正记录 <span class="sub" style="display:inline">· 用户修正只覆盖最终展示，原始识别证据保留</span></h2>
+      <table>
+        <thead><tr><th>状态</th><th>修正内容</th><th>原因</th></tr></thead>
+        <tbody>{''.join(rows)}</tbody>
+      </table>
+    </div>
     """
 
 
@@ -256,9 +401,23 @@ def build_html(
     before: dict[str, Any],
     after: dict[str, Any],
     generated_at: str,
+    *,
+    corrections: dict[str, Any] | None = None,
+    data_source: str = "raw",
+    raw_comparison: dict[str, Any] | None = None,
 ) -> str:
-    """纯函数：由三份 JSON 的 payload 生成完整 HTML 字符串。"""
-    head = f"""<!DOCTYPE html>
+    """纯函数：由报告数据 payload 生成完整 HTML 字符串。"""
+    fix_data = corrections or {}
+    applied = fix_data.get("applied", []) or []
+    sources = _material_sources(before, after, applied)
+    identity_badge = _source_badge("user" if applied else "machine")
+    source_badge = _data_source_badge(data_source)
+    footer_source = (
+        "report_data.json（final + raw + corrections）"
+        if data_source == "report_data"
+        else "analysis/before_snapshot.json · after_snapshot.json · comparison.json"
+    )
+    document = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -271,25 +430,29 @@ def build_html(
   <div class="card">
     <h1 style="margin:0 0 6px;font-size:20px;font-weight:600">材料库存差值报告</h1>
     <div class="sub">任务 {_e(task_id)} · 生成于 {_e(generated_at)}</div>
-    <div style="margin-top:12px">
+    <div class="origins">
+      数据源 {source_badge}
+      识别来源 {identity_badge}
       差值 {_completeness_badge(result.get('completeness', 'incomplete'))}
       BEFORE {_completeness_badge(before.get('completeness', 'incomplete'))}
       AFTER {_completeness_badge(after.get('completeness', 'incomplete'))}
     </div>
   </div>
+  {_raw_comparison_note(raw_comparison, result)}
   {_metrics_html(result)}
-  {_unmatched_html(result)}
+  {_unmatched_html(result, sources)}
   <div class="card">
-    {_diff_table(result.get('increased', []), '增加', True)}
+    {_diff_table(result.get('increased', []), '增加', True, sources)}
     <div style="height:14px"></div>
-    {_diff_table(result.get('decreased', []), '减少', False)}
+    {_diff_table(result.get('decreased', []), '减少', False, sources)}
   </div>
+  {_corrections_html(fix_data)}
   {_snapshots_html(before, after)}
-  <div class="footer">数据源：analysis/before_snapshot.json · after_snapshot.json · comparison.json</div>
+  <div class="footer">数据源：{_e(footer_source)}</div>
 </div>
 </body>
 </html>"""
-    return head
+    return document
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -323,18 +486,61 @@ def _load_payload(path: str) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def generate_report(task_id: str, analysis_dir: str) -> str | None:
-    """生成报告，返回 HTML 路径；三个 JSON 不全时返回 None。"""
-    result = _load_payload(os.path.join(analysis_dir, "comparison.json"))
-    before = _load_payload(os.path.join(analysis_dir, "before_snapshot.json"))
-    after = _load_payload(os.path.join(analysis_dir, "after_snapshot.json"))
-    if result is None or before is None or after is None:
+def _load_report_data_payload(path: str) -> dict[str, Any] | None:
+    """读取 report_data.json；结构不完整时返回 None，调用方回退原始 JSON。"""
+    payload = _load_payload(path)
+    if payload is None:
         return None
+    final = payload.get("final")
+    if not isinstance(final, dict):
+        return None
+    result = final.get("comparison")
+    before = final.get("before")
+    after = final.get("after")
+    if not all(isinstance(item, dict) for item in (result, before, after)):
+        return None
+    return payload
+
+
+def generate_report(task_id: str, analysis_dir: str) -> str | None:
+    """生成报告，返回 HTML 路径；无可用数据时返回 None。"""
+    report_payload = _load_report_data_payload(
+        os.path.join(analysis_dir, "report_data.json")
+    )
+    if report_payload is not None:
+        final = report_payload["final"]
+        result = final["comparison"]
+        before = final["before"]
+        after = final["after"]
+        corrections = report_payload.get("corrections")
+        if not isinstance(corrections, dict):
+            corrections = None
+        raw = report_payload.get("raw")
+        raw_comparison = raw.get("comparison") if isinstance(raw, dict) else None
+        data_source = "report_data"
+    else:
+        result = _load_payload(os.path.join(analysis_dir, "comparison.json"))
+        before = _load_payload(os.path.join(analysis_dir, "before_snapshot.json"))
+        after = _load_payload(os.path.join(analysis_dir, "after_snapshot.json"))
+        corrections = None
+        raw_comparison = None
+        data_source = "raw"
+        if result is None or before is None or after is None:
+            return None
 
     from datetime import datetime
 
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    document = build_html(task_id, result, before, after, generated_at)
+    document = build_html(
+        task_id,
+        result,
+        before,
+        after,
+        generated_at,
+        corrections=corrections,
+        data_source=data_source,
+        raw_comparison=raw_comparison,
+    )
     path = os.path.join(analysis_dir, "report.html")
     try:
         os.makedirs(analysis_dir, exist_ok=True)
@@ -357,7 +563,8 @@ def main(argv: list[str] | None = None) -> int:
     path = generate_report(task_id, analysis_dir)
     if path is None:
         print(
-            f"[report] 无法生成：{analysis_dir} 下缺少 comparison/before/after JSON，"
+            f"[report] 无法生成：{analysis_dir} 下缺少可用报告数据"
+            "（report_data.json 或 comparison/before/after JSON），"
             "或目录不可写。请先运行 analyze.py。"
         )
         return 1
