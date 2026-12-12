@@ -12,4 +12,5 @@ from .association import (  # noqa: F401
     estimate_row_offset,
 )
 from .snapshot import build_snapshot  # noqa: F401
+from .pipeline import RoundAnalysis, analyze_round  # noqa: F401
 from . import manifest, task  # noqa: F401
