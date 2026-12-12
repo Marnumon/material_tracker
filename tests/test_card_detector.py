@@ -101,6 +101,48 @@ def test_backpack_region_excludes_sparse_panel_columns() -> None:
     assert all(c.col <= region.col_range[1] for c in filtered)
 
 
+def test_backpack_region_excludes_dense_dark_panel() -> None:
+    """密集文字面板的列密度可与背包相当，但底色偏暗，不能并入背包区。
+
+    回归 frame_002 的详情面板：面板伪候选与背包候选每列数量相同，
+    旧算法按全部候选统计列密度，把区域右边界拉到图像边缘。
+    """
+    width = 1260
+    pitch = 140
+    card_w, card_h = 110, 96
+    offset_x, offset_y = 60, 50
+    rows = 6
+    img = np.full((offset_y + rows * pitch + 40, width, 3), 25, dtype=np.uint8)
+
+    for row in range(rows):
+        for col in range(5):  # 背包：浅色卡片
+            x = offset_x + col * pitch
+            y = offset_y + row * pitch
+            cv2.rectangle(img, (x, y), (x + card_w, y + card_h), (225, 225, 225), -1)
+            cv2.rectangle(img, (x + 8, y + 8), (x + card_w - 8, y + card_h - 8), (110, 110, 110), 2)
+            cv2.line(img, (x + 8, y + card_h - 16), (x + card_w - 8, y + card_h - 16), (30, 30, 30), 3)
+        for col in range(5, 8):  # 详情面板：多行文字，候选密度与背包相当但底色偏暗
+            x = offset_x + col * pitch
+            y = offset_y + row * pitch
+            for line in range(4):
+                cv2.putText(
+                    img, "QQQWWWEEE", (x + 6, y + 20 + line * 22),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1, cv2.LINE_AA,
+                )
+
+    region = detect_backpack_region(img)
+    assert region is not None
+    panel_start_x = offset_x + 6 * pitch  # 面板主体（第 7 列起）
+    assert region.bbox[2] < panel_start_x, "区域不应伸入密集面板"
+    assert region.bbox[2] < width, "区域不应贴到图像右边界"
+    assert region.bbox[0] <= 80 and region.bbox[2] - region.bbox[0] > 600
+
+    filtered = detect_cards(img, region=region)
+    assert filtered
+    assert all(c.col <= region.col_range[1] for c in filtered)
+    assert max(c.col for c in filtered) < 7, "面板主体的列不应进入过滤结果"
+
+
 def test_partial_card_is_flagged_needs_review() -> None:
     img, _ = _synthetic_grid(720, 600, pitch=120, card_w=96, card_h=88, offset_x=60, offset_y=50)
     cv2.rectangle(img, (180, -20), (276, 40), (225, 225, 225), -1)

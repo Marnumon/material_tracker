@@ -31,6 +31,12 @@ _TEXTURE_EMPTY_RATIO = 0.20
 _TEXTURE_REVIEW_RATIO = 0.50
 _CONFIDENCE_REVIEW = 0.35
 _REGION_DENSITY_RATIO = 0.60
+# 核心列向两侧各扩一列，纳入贴边/残缺而亮度偏低的真实卡片。
+_REGION_COL_MARGIN = 1
+# 背包卡片是浅色底，详情面板是深色底。用候选框内亮度做区域锚定，
+# 比固定 confidence 阈值更稳健（confidence 受边缘对比度影响，跨图不可比）。
+_REGION_LUMINANCE_PERCENTILE = 75
+_REGION_LUMINANCE_RATIO = 0.70
 _HARMONIC_RATIO = 0.75
 
 
@@ -301,10 +307,27 @@ def detect_backpack_region(image: np.ndarray) -> BackpackRegion | None:
     if not useful:
         return None
 
+    # 详情面板里的文字/图标会被全局网格切成大量"伪卡片"：它们缺少背包卡片
+    # 的浅色底，候选框内亮度明显偏低，但列密度可与背包区相当。若按全部候选
+    # 统计列密度，面板会被当成背包的一部分（实测 frame_002 区域右边界被拉到
+    # 图像边缘）。因此列方向只用相对较亮的候选锚定；行方向仍用全部候选。
+    luminance: list[float] = []
+    for candidate in useful:
+        x1, y1, x2, y2 = candidate.bbox
+        patch = gray[max(0, y1) : min(h, y2), max(0, x1) : min(w, x2)]
+        luminance.append(float(np.median(patch)) if patch.size else 0.0)
+    bright_ref = float(np.percentile(luminance, _REGION_LUMINANCE_PERCENTILE)) + 1e-6
+    anchors = [
+        c for c, lum in zip(useful, luminance) if lum >= bright_ref * _REGION_LUMINANCE_RATIO
+    ]
+    if not anchors:
+        return None
+
     col_counts: dict[int, int] = {}
     row_counts: dict[int, int] = {}
-    for candidate in useful:
+    for candidate in anchors:
         col_counts[candidate.col] = col_counts.get(candidate.col, 0) + 1
+    for candidate in useful:
         row_counts[candidate.row] = row_counts.get(candidate.row, 0) + 1
 
     col_threshold = max(col_counts.values()) * _REGION_DENSITY_RATIO
@@ -314,8 +337,12 @@ def detect_backpack_region(image: np.ndarray) -> BackpackRegion | None:
     if not cols or not rows:
         return None
 
-    col_start, col_end = _longest_run(cols)
+    core_col_start, core_col_end = _longest_run(cols)
     row_start, row_end = _longest_run(rows)
+    # 背包最左/最右列常因贴边或残缺而亮度偏低，未进入锚定；向两侧各扩一列
+    # 把这些真实卡片纳入，同时仍把更远的详情面板排除在外。
+    col_start = max(0, core_col_start - _REGION_COL_MARGIN)
+    col_end = core_col_end + _REGION_COL_MARGIN
     selected = [c for c in useful if col_start <= c.col <= col_end and row_start <= c.row <= row_end]
     if not selected:
         return None
