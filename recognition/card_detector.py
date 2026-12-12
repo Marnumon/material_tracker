@@ -31,6 +31,9 @@ _TEXTURE_EMPTY_RATIO = 0.20
 _TEXTURE_REVIEW_RATIO = 0.50
 _CONFIDENCE_REVIEW = 0.35
 _REGION_DENSITY_RATIO = 0.60
+# 行方向没有详情面板混入的问题，边缘行常因残缺候选偏少，
+# 用更宽松的阈值避免把底部有效卡片行判到区域外。
+_REGION_ROW_DENSITY_RATIO = 0.40
 # 核心列向两侧各扩一列，纳入贴边/残缺而亮度偏低的真实卡片。
 _REGION_COL_MARGIN = 1
 # 背包卡片是浅色底，详情面板是深色底。用候选框内亮度做区域锚定，
@@ -135,6 +138,66 @@ def _best_phase(profile: np.ndarray, period: int) -> int:
     return best_phase
 
 
+def _phase_from_valley(
+    brightness: np.ndarray, period: int, tol: float = 2.0
+) -> int:
+    """用亮度投影的"谷"确定网格相位。
+
+    卡片底是浅色、卡片之间的缝隙是深色，因此缝隙落在亮度投影的低谷。
+    Canny 边缘投票会被卡片内部图标的强边缘带偏（真实帧上相位差约半格），
+    亮度谷则稳定对应卡片边界。低谷常是一段平局，取该段加权中心以避免
+    平滑窗口造成的整体偏移。
+    """
+    sm = _smooth(brightness, len(brightness))
+    n = len(sm)
+    scores = []
+    for phase in range(period):
+        idx = np.arange(phase, n, period)
+        if idx.size < 3:
+            continue
+        scores.append(float(np.median(sm[idx])))
+    if not scores:
+        return 0
+    scores_arr = np.array(scores)
+    low = float(scores_arr.min())
+    candidates = [p for p, s in enumerate(scores) if s <= low + tol]
+    if not candidates:
+        return int(np.argmin(scores_arr))
+
+    # 环形归并连续相位段
+    ordered = sorted(candidates)
+    groups: list[list[int]] = []
+    current = [ordered[0]]
+    for p in ordered[1:]:
+        if p - current[-1] <= 2:
+            current.append(p)
+        else:
+            groups.append(current)
+            current = [p]
+    groups.append(current)
+    if len(groups) > 1 and groups[0][0] == 0 and groups[-1][-1] == period - 1:
+        groups = [groups[-1] + groups[0]] + groups[1:-1]
+
+    best_group = min(groups, key=lambda g: min(scores[p] for p in g))
+    weights = np.array([1.0 / (scores[p] - low + 0.5) for p in best_group])
+    return int(round(np.average(best_group, weights=weights))) % period
+
+
+def _lines_from_profiles(
+    edge_profile: np.ndarray, brightness_profile: np.ndarray
+) -> tuple[list[int], int, float]:
+    """用边缘投影估周期、亮度谷定相位生成网格线。
+
+    网格线应落在卡片之间的缝隙（亮度谷）。亮度谷本身由图像内容决定，
+    随平移/缩放一起变化，因此不需要再吸附到 Canny 边缘——后者会把线
+    拉到卡片内部图标的强边缘上，反而造成半格错位。
+    """
+    smoothed_edges = _smooth(edge_profile, len(edge_profile))
+    period, score = _dominant_period(smoothed_edges)
+    phase = _phase_from_valley(brightness_profile, period)
+    return list(range(phase, len(edge_profile), period)), period, score
+
+
 def _snap_lines(profile: np.ndarray, lines: list[int], period: int) -> list[int]:
     """把每条网格线吸附到邻域内的真实边缘峰。
 
@@ -167,8 +230,12 @@ def detect_grid_lines(image: np.ndarray) -> GridInfo:
     """检测图像中的主导网格线。输入为 BGR 或灰度 numpy 数组。"""
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(gray, 50, 150)
-    xs, x_period, x_score = _lines_from_profile(edges.sum(axis=0))
-    ys, y_period, y_score = _lines_from_profile(edges.sum(axis=1))
+    # 周期由边缘投影估计（自相关稳健），相位由亮度投影的谷确定：
+    # 卡片底浅、缝隙深，谷稳定落在卡片边界；边缘投票会被图标边缘带偏。
+    brightness_x = gray.mean(axis=0).astype(np.float64)
+    brightness_y = gray.mean(axis=1).astype(np.float64)
+    xs, x_period, x_score = _lines_from_profiles(edges.sum(axis=0), brightness_x)
+    ys, y_period, y_score = _lines_from_profiles(edges.sum(axis=1), brightness_y)
     return GridInfo(xs, ys, x_period, y_period, x_score, y_score)
 
 
@@ -201,10 +268,44 @@ def _refine_bbox(cell_edges: np.ndarray) -> tuple[tuple[int, int, int, int], flo
     bottom = _outer_strong_edge(hp, h - zone_y, h - margin_y, first=False)
     if right - left < 4 or bottom - top < 4:
         return None
-    strengths = [vp[left], vp[right - 1], hp[top], hp[bottom - 1]]
+    # left/right/top/bottom 本身就是边缘像素位置，强度应取该位置；
+    # 取 -1 会拿到边缘内侧的弱值，错误压低置信度。
+    strengths = [vp[left], vp[right], hp[top], hp[bottom]]
     baseline = float(np.median(np.concatenate([vp, hp]))) + 1e-6
     confidence = float(min(strengths) / baseline)
     return (left, top, right, bottom), confidence
+
+
+def _extend_to_quantity_band(
+    gray: np.ndarray, bbox: tuple[int, int, int, int], cell_bottom: int
+) -> tuple[int, int, int, int]:
+    """把卡片底边扩展到黑底数量条的底部。
+
+    真实卡片 = 图标区 + 底部深色数量条。边缘细化只找到图标底边，
+    数量条是深色、其底缘在 Canny 中不明显，容易漏掉；若 bbox 下方直到
+    cell 底边之间存在高占比深色行，就把它纳入卡片。
+    深色占比阈值是相对量，不含任何固定像素位置或尺寸。
+    """
+    x1, y1, x2, y2 = bbox
+    limit = min(cell_bottom, gray.shape[0])
+    if y2 >= limit or x2 <= x1:
+        return bbox
+    # 数量条紧贴卡片底，必然延伸到 cell 底边附近；只在该条件成立时扩展，
+    # 避免把卡片图标内部的深色线条误当成数量条。
+    near_bottom_start = y2 + max(1, int((limit - y2) * 0.4))
+    last_dark = y2
+    for y in range(y2, limit):
+        row = gray[y, x1:x2]
+        if row.size == 0:
+            continue
+        dark_ratio = float((row < 70).mean())
+        # 数量条是黑底白字：深色占比高但被白色文字打断（<0.98）。
+        # 纯背景铺满整行（≈1.0），据此排除背景被误当成数量条。
+        if 0.40 <= dark_ratio < 0.98:
+            last_dark = y + 1
+    if last_dark < near_bottom_start:
+        return bbox
+    return (x1, y1, x2, max(y2, last_dark))
 
 
 def detect_cards(
@@ -238,6 +339,7 @@ def detect_cards(
                 continue
             (lx, ly, rx, ry), confidence = refined
             bbox = (ax0 + lx, ay0 + ly, ax0 + rx, ay0 + ry)
+            bbox = _extend_to_quantity_band(gray, bbox, ay1)
             texture = float(cell_edges[ly:ry, lx:rx].mean())
             complete = (
                 x0 > 0
@@ -331,7 +433,7 @@ def detect_backpack_region(image: np.ndarray) -> BackpackRegion | None:
         row_counts[candidate.row] = row_counts.get(candidate.row, 0) + 1
 
     col_threshold = max(col_counts.values()) * _REGION_DENSITY_RATIO
-    row_threshold = max(row_counts.values()) * _REGION_DENSITY_RATIO
+    row_threshold = max(row_counts.values()) * _REGION_ROW_DENSITY_RATIO
     cols = sorted(k for k, v in col_counts.items() if v >= col_threshold)
     rows = sorted(k for k, v in row_counts.items() if v >= row_threshold)
     if not cols or not rows:

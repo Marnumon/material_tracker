@@ -76,6 +76,33 @@ def test_detected_cards_match_synthetic_boxes() -> None:
         ), candidate.bbox
 
 
+def test_phase_is_not_pulled_by_strong_inner_icon_edges() -> None:
+    """卡片内部图标的边缘比卡片边界更强时，网格相位仍应落在卡片缝隙。
+
+    回归真实帧的半格错位：Canny 边缘投票会被内部图标带偏，
+    必须用亮度谷确定相位，让检测框覆盖完整卡片而不是切在中间。
+    """
+    img, boxes = _synthetic_grid(720, 600, pitch=120, card_w=96, card_h=88, offset_x=60, offset_y=50)
+    # 在每张卡片中央画高对比强边缘块，模拟真实图标比卡片边框更显著
+    for bx1, by1, bx2, by2 in boxes:
+        cv2.rectangle(img, (bx1 + 20, by1 + 18), (bx2 - 20, by2 - 26), (20, 20, 20), 3)
+
+    grid = detect_grid_lines(img)
+    # 卡片列左边缘 60,180,...，缝隙中心 168（mod 120 = 48）。
+    # 旧 Canny 投票会因内部图标偏到 36，亮度谷相位稳定落在 48。
+    assert abs(grid.x_lines[1] - 168) <= 6, grid.x_lines[:4]
+
+    candidates = [c for c in detect_cards(img, grid) if c.status == STATUS_OK]
+    assert len(candidates) >= 12
+    for c in candidates:
+        x1, y1, x2, y2 = c.bbox
+        assert any(
+            abs(x1 - b[0]) <= 14 and abs(y1 - b[1]) <= 14
+            and abs(x2 - b[2]) <= 14 and abs(y2 - b[3]) <= 14
+            for b in boxes
+        ), c.bbox
+
+
 def test_empty_cell_is_not_treated_as_recognition_failure() -> None:
     img, _ = _synthetic_grid(
         720, 600, pitch=120, card_w=96, card_h=88, offset_x=60, offset_y=50, skip={(1, 1)}
