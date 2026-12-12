@@ -6,6 +6,9 @@
 - 对第一帧画框可视化，保存 data/debug_ocr_vis.png
 
 注意：本脚本只做调试，不修改 modules/ocr_engine.py 的业务逻辑。
+
+实验脚本（非业务链路）：请从项目根目录运行 python experiments/debug_ocr.py
+局限：整图 OCR 仅打印文本块，实测黑底数量条识别为空；不承担材料身份判断。
 """
 
 import glob

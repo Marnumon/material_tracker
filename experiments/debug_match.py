@@ -1,3 +1,7 @@
+# 实验脚本（非业务链路）：请从项目根目录运行 python experiments/debug_match.py
+# 局限：图标模板由 frame_001.png 自身裁剪，高匹配分属于循环验证，不能证明识别可靠性。
+# 局限：output_log.txt 显示数量条 OCR 全部失败（原文为空）。本脚本不参与正式识别链路。
+
 import glob
 import os
 import re
