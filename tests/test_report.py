@@ -1,0 +1,134 @@
+"""可读报告生成测试：纯函数 + HTML 转义 + 缺文件降级。"""
+
+import os
+
+import report
+from modules import storage
+
+
+def _write_payload(path, payload):
+    storage.save_raw(
+        {"schema_version": "0.1.0", "kind": "test", "payload": payload}, path
+    )
+
+
+def _analysis(tmp_path, result=None, before=None, after=None):
+    os.makedirs(tmp_path, exist_ok=True)
+    if result is not None:
+        _write_payload(os.path.join(tmp_path, "comparison.json"), result)
+    if before is not None:
+        _write_payload(os.path.join(tmp_path, "before_snapshot.json"), before)
+    if after is not None:
+        _write_payload(os.path.join(tmp_path, "after_snapshot.json"), after)
+    return str(tmp_path)
+
+
+def _result(unmatched=None):
+    return {
+        "task_id": "t1",
+        "increased": [{"material_id": "蜂窝", "before": 100, "after": 130, "delta": 30}],
+        "decreased": [{"material_id": "消失", "before": 7, "after": 0, "delta": -7}],
+        "net": [],
+        "unmatched": unmatched or [],
+        "completeness": "needs_review",
+        "failure_reason": "测试原因",
+    }
+
+
+def _snap(phase):
+    return {
+        "task_id": "t1",
+        "phase": phase,
+        "materials": {"蜂窝": {"material_id": "蜂窝", "quantity": 130, "stack_count": 1}},
+        "completeness": "complete",
+        "observation_ids": ["a", "b"],
+        "ignored_stack_count": 2,
+        "failure_reason": "",
+        "resolution_notes": [],
+    }
+
+
+def test_build_html_contains_key_sections() -> None:
+    html = report.build_html(
+        "t1",
+        _result(
+            [
+                {
+                    "material_id": "黑晶琉璃",
+                    "present_in": "before",
+                    "quantity": 69574,
+                    "reason": "识别退化",
+                    "severity": "high",
+                }
+            ]
+        ),
+        _snap("before"),
+        _snap("after"),
+        "2026-01-01 00:00:00",
+    )
+    assert "<!DOCTYPE html>" in html
+    assert "材料库存差值报告" in html
+    assert "t1" in html
+    assert "无法比较" in html
+    assert "sev-high" in html
+    assert "69,574" in html
+    assert "两轮快照" in html
+    assert "<script" not in html
+
+
+def test_build_html_escapes_material_name() -> None:
+    """材料名含尖括号时被转义，不破坏 HTML 结构。"""
+    html = report.build_html(
+        "t1",
+        _result(
+            [
+                {
+                    "material_id": "<img src=x>",
+                    "present_in": "after",
+                    "quantity": 50,
+                    "reason": "<script>",
+                    "severity": "medium",
+                }
+            ]
+        ),
+        _snap("before"),
+        _snap("after"),
+        "now",
+    )
+    assert "&lt;img src=x&gt;" in html
+    assert "<img src=x>" not in html
+    assert "&lt;script&gt;" in html
+    assert "<script>" not in html
+
+
+def test_unmatched_sorted_by_severity_then_quantity() -> None:
+    html = report.build_html(
+        "t1",
+        _result(
+            [
+                {"material_id": "低", "present_in": "before", "quantity": 1, "reason": "", "severity": "low"},
+                {"material_id": "高小", "present_in": "before", "quantity": 100, "reason": "", "severity": "high"},
+                {"material_id": "高大", "present_in": "before", "quantity": 9999, "reason": "", "severity": "high"},
+            ]
+        ),
+        _snap("before"),
+        _snap("after"),
+        "now",
+    )
+    assert html.index("高大") < html.index("高小") < html.index(">低<")
+
+
+def test_generate_report_missing_json_returns_none(tmp_path) -> None:
+    assert report.generate_report("t1", str(tmp_path)) is None
+
+
+def test_generate_report_writes_html(tmp_path) -> None:
+    directory = _analysis(tmp_path, _result(), _snap("before"), _snap("after"))
+    path = report.generate_report("t1", directory)
+    assert path is not None and os.path.isfile(path)
+    assert "材料库存差值报告" in open(path, encoding="utf-8").read()
+
+
+def test_main_missing_task_returns_2(monkeypatch) -> None:
+    monkeypatch.setattr(report.task, "read_current_task_id", lambda: None)
+    assert report.main([]) == 2
