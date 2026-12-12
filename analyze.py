@@ -22,6 +22,7 @@ import argparse
 import os
 import sys
 
+import history
 from inventory import manifest, task
 from inventory.pipeline import RoundAnalysis, analyze_round
 from models.schema import ComparisonResult
@@ -57,6 +58,18 @@ def resolve_paths(args: argparse.Namespace) -> tuple[str, str, str, str]:
     after_dir = args.after_dir or task.round_directory(task_id, task.PHASE_AFTER)
     output_dir = args.output_dir or os.path.join(task.task_directory(task_id), "analysis")
     return task_id, before_dir, after_dir, output_dir
+
+
+def _history_paths(output_dir: str) -> tuple[str, str] | None:
+    """仅当输出目录位于默认 data/tasks 时返回历史页的输入/输出目录。
+
+    自定义 --output-dir 多用于测试或实验，不自动写项目级历史页。
+    """
+    tasks_root = os.path.dirname(os.path.dirname(os.path.abspath(output_dir)))
+    expected = os.path.abspath(history.DEFAULT_TASKS_DIR)
+    if os.path.normcase(tasks_root) != os.path.normcase(expected):
+        return None
+    return tasks_root, os.path.join(os.path.dirname(tasks_root), "history")
 
 
 def _guard_empty_round(result: RoundAnalysis, phase: str) -> None:
@@ -198,6 +211,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[analyze] 已生成可读报告：{report_path}")
     else:
         print("[analyze] 报告生成失败（不影响分析结果），可单独运行 report.py 重试")
+
+    # 历史页是附加产物：只在默认任务目录内刷新，失败不改变 analyze 返回码。
+    history_paths = _history_paths(output_dir)
+    if history_paths:
+        history_path = history.generate_history(*history_paths)
+        if history_path:
+            print(f"[analyze] 已刷新历史页：{history_path}")
+        else:
+            print("[analyze] 历史页刷新失败（不影响分析结果）")
 
     if comparison.completeness == "incomplete":
         print("[analyze] 数据不完整，未计算差值；补齐两轮截图后重跑本命令")
