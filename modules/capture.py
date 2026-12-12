@@ -10,6 +10,7 @@
 
 import ctypes
 import os
+import re
 import threading
 from typing import Any, Callable, Optional
 
@@ -128,12 +129,15 @@ class ManualCaptureSession:
     """手动多截图会话。
 
     用户手动滚动背包，每滚一段按一次热键截一张；
-    程序按 frame_001.png、frame_002.png ... 递增命名保存到 data/frames/。
+    程序按 frame_001.png、frame_002.png ... 递增命名保存到目标目录。
+
+    重要：start() 绝不删除或覆盖任何已有截图。原始截图是识别与复核的唯一
+    证据，一次会话只追加新帧，编号从目录中已有的最大编号继续。
 
     生命周期：
-        start()          清空旧帧、重置计数、开启会话
-        capture_once()   截一张，成功返回路径
-        finish()         结束会话，返回本次所有路径
+        start(dir=...)    选择目标目录、探测起始编号、开启会话（不删任何文件）
+        capture_once()    截一张，成功返回路径
+        finish()          结束会话，返回本次所有路径
     """
 
     def __init__(self, capturer: Optional[GameCapture] = None) -> None:
@@ -142,19 +146,31 @@ class ManualCaptureSession:
         self._paths: list[str] = []
         self._counter = 0
         self._active = False
+        self._dir = FRAMES_DIR
 
-    def start(self) -> None:
-        """清空 data/frames/ 下的旧 frame_*.png，重置计数，开启新会话。"""
+    @staticmethod
+    def _next_frame_number(directory: str) -> int:
+        """返回目录中 frame_NNN.png 的最大编号；没有帧时返回 0。"""
+        highest = 0
+        for name in os.listdir(directory):
+            match = re.fullmatch(r"frame_(\d+)\.png", name)
+            if match:
+                highest = max(highest, int(match.group(1)))
+        return highest
+
+    def start(self, directory: str = FRAMES_DIR) -> None:
+        """开启新会话，不删除任何旧帧。
+
+        Args:
+            directory: 本轮截图保存目录。默认沿用 data/frames/；BEFORE 与
+                AFTER 应各自传入独立目录（如 data/frames/before、
+                data/frames/after），避免两轮帧混在同一目录。
+        """
         with self._lock:
-            os.makedirs(FRAMES_DIR, exist_ok=True)
-            for name in os.listdir(FRAMES_DIR):
-                if name.startswith("frame_") and name.endswith(".png"):
-                    try:
-                        os.remove(os.path.join(FRAMES_DIR, name))
-                    except OSError:
-                        pass
+            os.makedirs(directory, exist_ok=True)
+            self._dir = directory
+            self._counter = self._next_frame_number(directory)
             self._paths = []
-            self._counter = 0
             self._active = True
 
     def capture_once(self) -> Optional[str]:
@@ -168,7 +184,7 @@ class ManualCaptureSession:
                 print("[manual] 截图失败，本次跳过")
                 return None
             self._counter += 1
-            path = os.path.join(FRAMES_DIR, f"frame_{self._counter:03d}.png")
+            path = os.path.join(self._dir, f"frame_{self._counter:03d}.png")
             if not self._capturer.save(frame, path):
                 self._counter -= 1  # 保存失败则回滚，保持文件名连续
                 return None
@@ -189,11 +205,14 @@ class ManualCaptureSession:
 
 def start_manual_capture_hotkey(
     session: Optional[ManualCaptureSession] = None,
+    directory: str = FRAMES_DIR,
 ) -> tuple[Any, ManualCaptureSession]:
     """注册手动多截图热键。
 
     - Ctrl+Alt+S：截一张
-    - Ctrl+Alt+Enter：结束本次会话，打印总数，并自动开启新一轮
+    - Ctrl+Alt+Enter：结束本次会话，打印总数，并继续递增编号
+
+    不会删除任何已有截图。BEFORE / AFTER 应通过不同的 directory 分别采集。
 
     Returns:
         (listener, session) 元组，调用方退出时需执行 listener.stop()。
@@ -201,7 +220,7 @@ def start_manual_capture_hotkey(
     from pynput import keyboard
 
     session = session or ManualCaptureSession()
-    session.start()  # 程序启动即开启第一轮会话
+    session.start(directory)  # 程序启动即开启第一轮会话
 
     def _on_screenshot() -> None:
         path = session.capture_once()
@@ -210,9 +229,9 @@ def start_manual_capture_hotkey(
 
     def _on_finish() -> None:
         paths = session.finish()
-        print(f"[manual] 本次共截取 {len(paths)} 张，保存在 {FRAMES_DIR}/")
-        session.start()
-        print("[manual] 已开启新一轮，可继续 Ctrl+Alt+S 截图")
+        print(f"[manual] 本次共截取 {len(paths)} 张，保存在 {directory}/")
+        session.start(directory)
+        print("[manual] 已开启新一轮（编号继续递增，不删除旧帧），可继续 Ctrl+Alt+S 截图")
 
     hotkeys = {
         "<ctrl>+<alt>+s": _on_screenshot,
