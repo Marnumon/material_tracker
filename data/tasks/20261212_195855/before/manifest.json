@@ -1,0 +1,25 @@
+{
+  "schema_version": "0.1.0",
+  "kind": "capture_round",
+  "payload": {
+    "phase": "before",
+    "screenshots": [
+      {
+        "path": "data/tasks/20261212_195855/before/frame_001.png",
+        "phase": "before",
+        "captured_at": "2026-12-12T20:04:40",
+        "width": 2559,
+        "height": 1599
+      },
+      {
+        "path": "data/tasks/20261212_195855/before/frame_002.png",
+        "phase": "before",
+        "captured_at": "2026-12-12T20:04:42",
+        "width": 2559,
+        "height": 1599
+      }
+    ],
+    "status": "ok"
+  },
+  "task_id": "20261212_195855"
+}

@@ -1,0 +1,136 @@
+{
+  "schema_version": "0.1.0",
+  "kind": "comparison_result",
+  "payload": {
+    "task_id": "20261212_195855",
+    "increased": [
+      {
+        "material_id": "伞伞菌",
+        "before": 9935,
+        "after": 9949,
+        "delta": 14,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "彩玉花",
+        "before": 451,
+        "after": 465,
+        "delta": 14,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "喵喵草",
+        "before": 3822,
+        "after": 3828,
+        "delta": 6,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "火焰花",
+        "before": 17212,
+        "after": 17216,
+        "delta": 4,
+        "status": "needs_review",
+        "reason": ""
+      }
+    ],
+    "decreased": [],
+    "net": [
+      {
+        "material_id": "伞伞菌",
+        "before": 9935,
+        "after": 9949,
+        "delta": 14,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "彩玉花",
+        "before": 451,
+        "after": 465,
+        "delta": 14,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "喵喵草",
+        "before": 3822,
+        "after": 3828,
+        "delta": 6,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "火焰花",
+        "before": 17212,
+        "after": 17216,
+        "delta": 4,
+        "status": "needs_review",
+        "reason": ""
+      }
+    ],
+    "unmatched": [
+      {
+        "material_id": "向阳花",
+        "present_in": "before",
+        "quantity": 13848,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "high"
+      },
+      {
+        "material_id": "天使草",
+        "present_in": "before",
+        "quantity": 18060,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "high"
+      },
+      {
+        "material_id": "恶魔雪茄",
+        "present_in": "before",
+        "quantity": 18452,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "high"
+      },
+      {
+        "material_id": "火焰石",
+        "present_in": "before",
+        "quantity": 42,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "low"
+      },
+      {
+        "material_id": "睡铃",
+        "present_in": "before",
+        "quantity": 22818,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "high"
+      },
+      {
+        "material_id": "紫莲刚玉",
+        "present_in": "before",
+        "quantity": 57077,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "high"
+      },
+      {
+        "material_id": "蝠蝶兰",
+        "present_in": "before",
+        "quantity": 20466,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "high"
+      },
+      {
+        "material_id": "黑晶琉璃",
+        "present_in": "before",
+        "quantity": 69574,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "high"
+      }
+    ],
+    "completeness": "needs_review",
+    "failure_reason": "快照含待复核项，差值需人工复核；8 种材料仅存于单轮且该轮快照不可信，未当作 0，列为无法比较"
+  }
+}

@@ -1,0 +1,504 @@
+{
+  "schema_version": "0.1.0",
+  "kind": "comparison_result",
+  "payload": {
+    "task_id": "20261212_165304",
+    "increased": [
+      {
+        "material_id": "紫莲刚玉",
+        "before": 54636,
+        "after": 55965,
+        "delta": 1329,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "黑晶琉璃",
+        "before": 54450,
+        "after": 55775,
+        "delta": 1325,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "黄石榴石",
+        "before": 117152,
+        "after": 118170,
+        "delta": 1018,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蓝晶碧玺",
+        "before": 53943,
+        "after": 54620,
+        "delta": 677,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "藻羽花",
+        "before": 27606,
+        "after": 28016,
+        "delta": 410,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "幽幽草",
+        "before": 40718,
+        "after": 41092,
+        "delta": 374,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "天使草",
+        "before": 17530,
+        "after": 17805,
+        "delta": 275,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "伞伞菌",
+        "before": 9427,
+        "after": 9679,
+        "delta": 252,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "喵喵草",
+        "before": 3390,
+        "after": 3602,
+        "delta": 212,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "紫雀花",
+        "before": 8775,
+        "after": 8977,
+        "delta": 202,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "恶魔雪茄",
+        "before": 18070,
+        "after": 18262,
+        "delta": 192,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "象牙花",
+        "before": 8336,
+        "after": 8516,
+        "delta": 180,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蝠蝶兰",
+        "before": 20152,
+        "after": 20318,
+        "delta": 166,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "向阳花",
+        "before": 13538,
+        "after": 13696,
+        "delta": 158,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蜜黄菌",
+        "before": 448,
+        "after": 600,
+        "delta": 152,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "喷气菇",
+        "before": 3577,
+        "after": 3723,
+        "delta": 146,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "海桑花",
+        "before": 2600,
+        "after": 2736,
+        "delta": 136,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "魔菇",
+        "before": 11335,
+        "after": 11441,
+        "delta": 106,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "海神花",
+        "before": 5148,
+        "after": 5240,
+        "delta": 92,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "星霜花",
+        "before": 1436,
+        "after": 1516,
+        "delta": 80,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "骨片",
+        "before": 900,
+        "after": 978,
+        "delta": 78,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "流星兰",
+        "before": 1397,
+        "after": 1467,
+        "delta": 70,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蓝掌",
+        "before": 46074,
+        "after": 46138,
+        "delta": 64,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "彩玉花",
+        "before": 375,
+        "after": 411,
+        "delta": 36,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "紫绒花",
+        "before": 4200,
+        "after": 4232,
+        "delta": 32,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "紫晶菇",
+        "before": 457,
+        "after": 475,
+        "delta": 18,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蜂窝",
+        "before": 813,
+        "after": 827,
+        "delta": 14,
+        "status": "needs_review",
+        "reason": ""
+      }
+    ],
+    "decreased": [],
+    "net": [
+      {
+        "material_id": "紫莲刚玉",
+        "before": 54636,
+        "after": 55965,
+        "delta": 1329,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "黑晶琉璃",
+        "before": 54450,
+        "after": 55775,
+        "delta": 1325,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "黄石榴石",
+        "before": 117152,
+        "after": 118170,
+        "delta": 1018,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蓝晶碧玺",
+        "before": 53943,
+        "after": 54620,
+        "delta": 677,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "藻羽花",
+        "before": 27606,
+        "after": 28016,
+        "delta": 410,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "幽幽草",
+        "before": 40718,
+        "after": 41092,
+        "delta": 374,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "天使草",
+        "before": 17530,
+        "after": 17805,
+        "delta": 275,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "伞伞菌",
+        "before": 9427,
+        "after": 9679,
+        "delta": 252,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "喵喵草",
+        "before": 3390,
+        "after": 3602,
+        "delta": 212,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "紫雀花",
+        "before": 8775,
+        "after": 8977,
+        "delta": 202,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "恶魔雪茄",
+        "before": 18070,
+        "after": 18262,
+        "delta": 192,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "象牙花",
+        "before": 8336,
+        "after": 8516,
+        "delta": 180,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蝠蝶兰",
+        "before": 20152,
+        "after": 20318,
+        "delta": 166,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "向阳花",
+        "before": 13538,
+        "after": 13696,
+        "delta": 158,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蜜黄菌",
+        "before": 448,
+        "after": 600,
+        "delta": 152,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "喷气菇",
+        "before": 3577,
+        "after": 3723,
+        "delta": 146,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "海桑花",
+        "before": 2600,
+        "after": 2736,
+        "delta": 136,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "魔菇",
+        "before": 11335,
+        "after": 11441,
+        "delta": 106,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "海神花",
+        "before": 5148,
+        "after": 5240,
+        "delta": 92,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "星霜花",
+        "before": 1436,
+        "after": 1516,
+        "delta": 80,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "骨片",
+        "before": 900,
+        "after": 978,
+        "delta": 78,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "流星兰",
+        "before": 1397,
+        "after": 1467,
+        "delta": 70,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蓝掌",
+        "before": 46074,
+        "after": 46138,
+        "delta": 64,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "彩玉花",
+        "before": 375,
+        "after": 411,
+        "delta": 36,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "紫绒花",
+        "before": 4200,
+        "after": 4232,
+        "delta": 32,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "紫晶菇",
+        "before": 457,
+        "after": 475,
+        "delta": 18,
+        "status": "needs_review",
+        "reason": ""
+      },
+      {
+        "material_id": "蜂窝",
+        "before": 813,
+        "after": 827,
+        "delta": 14,
+        "status": "needs_review",
+        "reason": ""
+      }
+    ],
+    "unmatched": [
+      {
+        "material_id": "凤眼莲",
+        "present_in": "after",
+        "quantity": 1258,
+        "reason": "BEFORE 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "medium"
+      },
+      {
+        "material_id": "幽幽鬼火",
+        "present_in": "after",
+        "quantity": 1112,
+        "reason": "BEFORE 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "medium"
+      },
+      {
+        "material_id": "火焰花",
+        "present_in": "after",
+        "quantity": 17050,
+        "reason": "BEFORE 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "medium"
+      },
+      {
+        "material_id": "睡铃",
+        "present_in": "after",
+        "quantity": 22384,
+        "reason": "BEFORE 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "medium"
+      },
+      {
+        "material_id": "短木莲",
+        "present_in": "before",
+        "quantity": 856,
+        "reason": "AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "high"
+      },
+      {
+        "material_id": "石耳",
+        "present_in": "after",
+        "quantity": 805,
+        "reason": "BEFORE 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "medium"
+      },
+      {
+        "material_id": "花星角",
+        "present_in": "after",
+        "quantity": 1920,
+        "reason": "BEFORE 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "medium"
+      },
+      {
+        "material_id": "荧光兰",
+        "present_in": "after",
+        "quantity": 1402,
+        "reason": "BEFORE 快照 needs_review，材料缺失可能是识别退化，未当作 0",
+        "severity": "medium"
+      }
+    ],
+    "completeness": "needs_review",
+    "failure_reason": "快照含待复核项，差值需人工复核；8 种材料仅存于单轮且该轮快照不可信，未当作 0，列为无法比较"
+  }
+}

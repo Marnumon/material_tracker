@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>库存差值报告 · 20261212_195855</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 32px 20px 64px;
+  font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: #1f2733; background: #f5f6f8; line-height: 1.6;
+}
+.wrap { max-width: 1080px; margin: 0 auto; }
+h1 { font-size: 24px; margin: 0 0 4px; font-weight: 600; }
+h2 { font-size: 17px; margin: 0 0 14px; font-weight: 600; }
+.sub { color: #6b7280; font-size: 13px; margin: 0 0 24px; }
+.card {
+  background: #fff; border: 1px solid #e5e7eb; border-radius: 12px;
+  padding: 20px 22px; margin-bottom: 18px;
+}
+.badge {
+  display: inline-block; padding: 2px 9px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; margin-right: 8px;
+}
+.badge.complete { background: #e6f4ea; color: #137333; }
+.badge.needs_review { background: #fef3e0; color: #a86400; }
+.badge.incomplete { background: #fdecea; color: #b3261e; }
+.badge.high { background: #fdecea; color: #b3261e; }
+.badge.medium { background: #fef3e0; color: #a86400; }
+.badge.low { background: #eef0f3; color: #5f6368; }
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.metric {
+  background: #fff; border: 1px solid #e5e7eb; border-radius: 12px;
+  padding: 16px 18px;
+}
+.metric .label { color: #6b7280; font-size: 13px; }
+.metric .value { font-size: 30px; font-weight: 600; margin-top: 4px; }
+.metric.alert { border-color: #f3b8b3; background: #fff7f6; }
+.metric.alert .value { color: #b3261e; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #eef0f3; }
+th { color: #6b7280; font-weight: 500; font-size: 13px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.sev-high td:first-child { border-left: 4px solid #d93025; }
+tr.sev-medium td:first-child { border-left: 4px solid #e5a100; }
+tr.sev-low td:first-child { border-left: 4px solid #c4c7c5; }
+tr.jump td:first-child { border-left: 4px solid #e5a100; background: #fffdf5; }
+.jump-reason { color: #a86400; font-size: 12px; margin-top: 3px; }
+tr:last-child td { border-bottom: none; }
+.up { color: #b3261e; font-weight: 600; }
+.down { color: #137333; font-weight: 600; }
+.reason { color: #6b7280; font-size: 12px; }
+.note {
+  background: #fef3e0; color: #7a4b00; border-radius: 8px;
+  padding: 10px 14px; font-size: 13px; margin-bottom: 14px;
+}
+.snaps { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.snap h3 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.snap .row { display: flex; justify-content: space-between; padding: 5px 0; font-size: 14px; }
+.snap .row span:first-child { color: #6b7280; }
+.snap .fail { color: #b3261e; font-size: 12px; margin-top: 10px; }
+.snap .res { color: #6b7280; font-size: 12px; margin-top: 8px; }
+.empty { color: #9aa0a6; font-size: 13px; padding: 8px 0; }
+.footer { color: #9aa0a6; font-size: 12px; text-align: center; margin-top: 28px; }
+@media (max-width: 720px) {
+  .metrics { grid-template-columns: repeat(2, 1fr); }
+  .snaps { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1 style="margin:0 0 6px;font-size:20px;font-weight:600">材料库存差值报告</h1>
+    <div class="sub">任务 20261212_195855 · 生成于 2026-12-12 21:44:34</div>
+    <div style="margin-top:12px">
+      差值 <span class="badge needs_review">待复核</span>
+      BEFORE <span class="badge needs_review">待复核</span>
+      AFTER <span class="badge needs_review">待复核</span>
+    </div>
+  </div>
+  
+    <div class="metrics">
+      <div class="metric"><div class="label">增加</div><div class="value up">+4</div></div>
+      <div class="metric"><div class="label">减少</div><div class="value down">-0</div></div>
+      <div class="metric"><div class="label">净变化</div><div class="value">4</div></div>
+      <div class="metric alert"><div class="label">无法比较（需复核）</div><div class="value">8</div></div>
+    </div>
+    
+  
+    <div class="card">
+      <h2>无法比较 <span class="sub" style="display:inline">· 需人工复核，未计入增减</span></h2>
+      <div class="note">这些材料只在一轮快照中出现，且该轮快照含待复核项。
+        它们的「消失」可能是识别退化而非真实归零，因此没有被当作 0，也未计入增减。</div>
+      <table>
+        <thead><tr><th>级别</th><th>材料</th><th>所在侧</th><th class="num">数量</th><th>说明</th></tr></thead>
+        <tbody><tr class="sev-high"><td><span class="badge high">高</span></td><td>黑晶琉璃</td><td>仅 BEFORE</td><td class='num'>69,574</td><td class='reason'>AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0</td></tr><tr class="sev-high"><td><span class="badge high">高</span></td><td>紫莲刚玉</td><td>仅 BEFORE</td><td class='num'>57,077</td><td class='reason'>AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0</td></tr><tr class="sev-high"><td><span class="badge high">高</span></td><td>睡铃</td><td>仅 BEFORE</td><td class='num'>22,818</td><td class='reason'>AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0</td></tr><tr class="sev-high"><td><span class="badge high">高</span></td><td>蝠蝶兰</td><td>仅 BEFORE</td><td class='num'>20,466</td><td class='reason'>AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0</td></tr><tr class="sev-high"><td><span class="badge high">高</span></td><td>恶魔雪茄</td><td>仅 BEFORE</td><td class='num'>18,452</td><td class='reason'>AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0</td></tr><tr class="sev-high"><td><span class="badge high">高</span></td><td>天使草</td><td>仅 BEFORE</td><td class='num'>18,060</td><td class='reason'>AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0</td></tr><tr class="sev-high"><td><span class="badge high">高</span></td><td>向阳花</td><td>仅 BEFORE</td><td class='num'>13,848</td><td class='reason'>AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0</td></tr><tr class="sev-low"><td><span class="badge low">低</span></td><td>火焰石</td><td>仅 BEFORE</td><td class='num'>42</td><td class='reason'>AFTER 快照 needs_review，材料缺失可能是识别退化，未当作 0</td></tr></tbody>
+      </table>
+    </div>
+    
+  <div class="card">
+    
+    <h2>增加 <span class="sub" style="display:inline">· 4 项</span></h2>
+    <table>
+      <thead><tr><th>材料</th><th class="num">BEFORE</th><th class="num">AFTER</th><th class="num">变化</th></tr></thead>
+      <tbody><tr><td>伞伞菌</td><td class='num'>9,935</td><td class='num'>9,949</td><td class='num up'>+14</td></tr><tr><td>彩玉花</td><td class='num'>451</td><td class='num'>465</td><td class='num up'>+14</td></tr><tr><td>喵喵草</td><td class='num'>3,822</td><td class='num'>3,828</td><td class='num up'>+6</td></tr><tr><td>火焰花</td><td class='num'>17,212</td><td class='num'>17,216</td><td class='num up'>+4</td></tr></tbody>
+    </table>
+    
+    <div style="height:14px"></div>
+    <h2>减少</h2><div class="empty">无</div>
+  </div>
+  
+    <div class="card">
+      <h2>两轮快照</h2>
+      <div class="snaps">
+        
+        <div class="snap">
+          <h3>BEFORE <span class="badge needs_review">待复核</span></h3>
+          <div class="row"><span>材料种类</span><b>42</b></div>
+          <div class="row"><span>材料总量</span><b>633,363</b></div>
+          <div class="row"><span>非采集物格</span><b>12</b></div>
+          <div class="row"><span>观察数</span><b>71</b></div>
+          <div class="fail">未解析：stack-r006-c006 识别待复核；stack-r007-c002 识别待复核</div><div class="res">已消解残缺观察：<br>· stack-r004-c002 frame_002 残缺观察（卡片尺寸明显小于同帧基准，疑似残缺/遮挡）的数量已由完整帧证据取代</div>
+        </div>
+        
+        
+        <div class="snap">
+          <h3>AFTER <span class="badge needs_review">待复核</span></h3>
+          <div class="row"><span>材料种类</span><b>34</b></div>
+          <div class="row"><span>材料总量</span><b>413,064</b></div>
+          <div class="row"><span>非采集物格</span><b>17</b></div>
+          <div class="row"><span>观察数</span><b>71</b></div>
+          <div class="fail">未解析：stack-r001-c005 识别待复核；stack-r002-c002 识别待复核；stack-r002-c003 识别待复核；stack-r007-c002 识别待复核；stack-r007-c005 识别待复核</div><div class="res">已消解残缺观察：<br>· stack-r004-c002 frame_002 残缺观察（卡片尺寸明显小于同帧基准，疑似残缺/遮挡）的数量已由完整帧证据取代<br>· stack-r005-c003 frame_001 残缺观察（卡片尺寸明显小于同帧基准，疑似残缺/遮挡）的数量已由完整帧证据取代<br>· stack-r005-c005 frame_001 残缺观察（卡片尺寸明显小于同帧基准，疑似残缺/遮挡）的数量已由完整帧证据取代<br>· stack-r005-c007 frame_001 残缺观察（卡片尺寸明显小于同帧基准，疑似残缺/遮挡）的数量已由完整帧证据取代<br>· stack-r006-c007 frame_001 残缺观察（卡片尺寸明显小于同帧基准，疑似残缺/遮挡）的数量已由完整帧证据取代</div>
+        </div>
+        
+      </div>
+    </div>
+    
+  <div class="footer">数据源：analysis/before_snapshot.json · after_snapshot.json · comparison.json</div>
+</div>
+</body>
+</html>
