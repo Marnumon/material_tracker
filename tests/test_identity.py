@@ -5,8 +5,12 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from models.schema import STATUS_FAILED, STATUS_NOT_MATERIAL, STATUS_OK
-from recognition.identity import IdentityRecognizer
+from models.schema import STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_NOT_MATERIAL, STATUS_OK
+from recognition.identity import (
+    _SCORE_OK,
+    _SCORE_REVIEW,
+    IdentityRecognizer,
+)
 
 
 def _template(shape: str) -> np.ndarray:
@@ -56,6 +60,44 @@ def test_unknown_icon_is_non_material_not_failure(tmp_path):
 
     assert result.status == STATUS_NOT_MATERIAL
     assert result.material_id is None
+    assert "非采集物" in result.failure_reason
+
+
+def test_default_review_band_bounds() -> None:
+    """擦边下界低于 ok 阈值，区间非空；默认下界为 0.75。"""
+    assert _SCORE_REVIEW < _SCORE_OK
+    assert _SCORE_REVIEW == 0.75
+
+
+def test_borderline_score_is_needs_review_not_non_material(tmp_path):
+    """擦边分落在 [review, ok) 时标待复核，不静默判成非采集物。"""
+    known = _template("circle")
+    cv2.imencode(".png", known)[1].tofile(str(tmp_path / "幽影石.png"))
+    # 用自定义阈值把"未知图标"的实际分（~0.53）纳入擦边区，
+    # 把完全匹配（1.0）留在 ok 区，从而稳定覆盖三个区间。
+    recognizer = IdentityRecognizer(templates_dir=str(tmp_path), scores=(0.95, 0.50))
+
+    unknown = np.full((60, 80, 3), 10, dtype=np.uint8)
+    cv2.circle(unknown, (40, 30), 20, (200, 200, 200), -1)
+    result = recognizer.recognize(_card_with(unknown))
+
+    assert result.status == STATUS_NEEDS_REVIEW
+    assert result.material_id is None  # 不猜测身份
+    assert "擦边" in result.failure_reason
+    assert "待复核" in result.failure_reason
+
+
+def test_score_below_review_is_still_non_material(tmp_path):
+    """低于擦边下界的真低分仍判非采集物，不把噪声也标成待复核。"""
+    known = _template("circle")
+    cv2.imencode(".png", known)[1].tofile(str(tmp_path / "幽影石.png"))
+    recognizer = IdentityRecognizer(templates_dir=str(tmp_path))  # 默认 review=0.75
+
+    unknown = np.full((60, 80, 3), 10, dtype=np.uint8)
+    cv2.circle(unknown, (40, 30), 20, (200, 200, 200), -1)
+    result = recognizer.recognize(_card_with(unknown))
+
+    assert result.status == STATUS_NOT_MATERIAL
     assert "非采集物" in result.failure_reason
 
 

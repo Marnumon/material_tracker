@@ -4,9 +4,12 @@
 - material_id 直接使用 ``templates/`` 下模板文件的中文文件名（不含扩展名）：
   用户已确认该命名由本人维护，作为稳定材料 id。
 - 身份不由 OCR 文字决定；OCR 只负责数量条文字。这里只做图像匹配。
-- 模板库已覆盖全部采集物：分数低于 ok 阈值的卡片判为 not_material
-  （非采集物，如药瓶），不进入统计、不算识别失败；
-  只有图像为空等真正错误才标 failed。分数够但与次优接近时标 needs_review。
+- 模板库已覆盖全部采集物：分数低于 review 阈值的卡片判为 not_material
+  （非采集物，如药瓶），不进入统计、不算识别失败；只有图像为空等真正
+  错误才标 failed。
+- 分数落在 review 与 ok 之间的擦边卡（疑似被反光/遮挡压低的采集物）标
+  needs_review，不当成非采集物静默丢弃；material_id 保持 None 不猜测，
+  疑似模板与分数写入失败原因供审计。分数够但与次优接近时同样标 needs_review。
 - 不依赖任何真实截图像素坐标；尺度搜索是模板自身的相对缩放。
 """
 
@@ -29,9 +32,13 @@ from models.schema import (
 
 # 模板相对缩放搜索。真实卡片与模板尺寸接近，少量相对缩放即可覆盖采集差异。
 _TEMPLATE_SCALES = (0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.30)
-# 分数阈值：真实帧上正确匹配普遍 >=0.87，错配/残缺通常 <0.75。
+# 分数阈值：真实帧上正确匹配普遍 >=0.87。
+# - >= _SCORE_OK：认定为采集物（还要过 margin 关）。
+# - [_SCORE_REVIEW, _SCORE_OK)：擦边区，疑似被反光/遮挡压低的采集物，标待复核，
+#   不静默判成非采集物；真实非采集物（药瓶等）最高分通常 <0.70。
+# - < _SCORE_REVIEW：判非采集物，不参与统计。
 _SCORE_OK = 0.85
-_SCORE_REVIEW = 0.70
+_SCORE_REVIEW = 0.75
 # 与次优模板过于接近时标为待复核，避免把相似图标强行判为某个材料。
 _MARGIN_OK = 0.08
 
@@ -152,16 +159,31 @@ class IdentityRecognizer:
         second = ranked[1] if len(ranked) > 1 else TemplateMatch("", 0.0, 1.0)
         margin = best.score - second.score
 
-        # templates/ 已覆盖全部采集物：匹配不上任何模板说明这张卡是背包里的
-        # 非采集物（药瓶、结晶等），不是识别失败，也不该让库存快照变不完整。
+        # 擦边区：分数够不上 ok，但明显高于真正非采集物的噪声水平，
+        # 很可能是被亮背景反光/图标变化压低的采集物。标待复核而不是静默
+        # 判成非采集物——后者会让整轮快照看起来 complete，却悄悄丢掉材料。
+        # 不猜测 material_id，只把疑似模板与分数写进原因供审计。
         if best.score < self.score_ok:
+            if best.score >= self.score_review:
+                return IdentityResult(
+                    material_id=None,
+                    confidence=round(best.score, 4),
+                    status=STATUS_NEEDS_REVIEW,
+                    failure_reason=(
+                        f"最高模板匹配分 {best.score:.3f} 落在擦边区 "
+                        f"[{self.score_review:.2f}, {self.score_ok:.2f})，"
+                        f"疑似 {best.material_id} 被反光/遮挡压低，待复核（未猜测身份）"
+                    ),
+                )
+            # templates/ 已覆盖全部采集物：分数明显低于擦边下界说明这张卡
+            # 是非采集物（药瓶、结晶等），不是识别失败，也不影响快照完整性。
             return IdentityResult(
                 material_id=None,
                 confidence=round(best.score, 4),
                 status=STATUS_NOT_MATERIAL,
                 failure_reason=(
-                    f"最高模板匹配分 {best.score:.3f} 低于采集物阈值 "
-                    f"{self.score_ok:.2f}，判定为非采集物（不参与统计）"
+                    f"最高模板匹配分 {best.score:.3f} 低于擦边下界 "
+                    f"{self.score_review:.2f}，判定为非采集物（不参与统计）"
                 ),
             )
         if margin < self.margin:
