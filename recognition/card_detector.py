@@ -34,12 +34,13 @@ _REGION_DENSITY_RATIO = 0.60
 # 行方向没有详情面板混入的问题，边缘行常因残缺候选偏少，
 # 用更宽松的阈值避免把底部有效卡片行判到区域外。
 _REGION_ROW_DENSITY_RATIO = 0.40
-# 核心列向两侧各扩一列，纳入贴边/残缺而亮度偏低的真实卡片。
-_REGION_COL_MARGIN = 1
 # 背包卡片是浅色底，详情面板是深色底。用候选框内亮度做区域锚定，
 # 比固定 confidence 阈值更稳健（confidence 受边缘对比度影响，跨图不可比）。
 _REGION_LUMINANCE_PERCENTILE = 75
 _REGION_LUMINANCE_RATIO = 0.70
+# 材料卡片是"高大于宽"的浅色块；左侧图标栏、右侧空白栏的顶部 UI 元素
+# 常是宽扁形。用 h/w 作为形状锚定，与亮度一起排除非材料候选。
+_REGION_CARD_MIN_ASPECT = 0.80
 _HARMONIC_RATIO = 0.75
 
 
@@ -414,22 +415,29 @@ def detect_backpack_region(image: np.ndarray) -> BackpackRegion | None:
     # 统计列密度，面板会被当成背包的一部分（实测 frame_002 区域右边界被拉到
     # 图像边缘）。因此列方向只用相对较亮的候选锚定；行方向仍用全部候选。
     luminance: list[float] = []
+    aspects: list[float] = []
     for candidate in useful:
         x1, y1, x2, y2 = candidate.bbox
         patch = gray[max(0, y1) : min(h, y2), max(0, x1) : min(w, x2)]
         luminance.append(float(np.median(patch)) if patch.size else 0.0)
+        card_w, card_h = x2 - x1, y2 - y1
+        aspects.append(card_h / max(1, card_w))
     bright_ref = float(np.percentile(luminance, _REGION_LUMINANCE_PERCENTILE)) + 1e-6
     anchors = [
-        c for c, lum in zip(useful, luminance) if lum >= bright_ref * _REGION_LUMINANCE_RATIO
+        c
+        for c, lum, aspect in zip(useful, luminance, aspects)
+        if lum >= bright_ref * _REGION_LUMINANCE_RATIO
+        and aspect >= _REGION_CARD_MIN_ASPECT
     ]
     if not anchors:
         return None
 
+    # 行、列都只用锚定候选统计密度。行方向若用全部候选，顶部 UI 标题栏
+    # 的 needs_review/empty 伪候选密度会达标，把 UI 行纳入背包区域。
     col_counts: dict[int, int] = {}
     row_counts: dict[int, int] = {}
     for candidate in anchors:
         col_counts[candidate.col] = col_counts.get(candidate.col, 0) + 1
-    for candidate in useful:
         row_counts[candidate.row] = row_counts.get(candidate.row, 0) + 1
 
     col_threshold = max(col_counts.values()) * _REGION_DENSITY_RATIO
@@ -441,10 +449,9 @@ def detect_backpack_region(image: np.ndarray) -> BackpackRegion | None:
 
     core_col_start, core_col_end = _longest_run(cols)
     row_start, row_end = _longest_run(rows)
-    # 背包最左/最右列常因贴边或残缺而亮度偏低，未进入锚定；向两侧各扩一列
-    # 把这些真实卡片纳入，同时仍把更远的详情面板排除在外。
-    col_start = max(0, core_col_start - _REGION_COL_MARGIN)
-    col_end = core_col_end + _REGION_COL_MARGIN
+    # 不再无条件向两侧扩列：旧做法会把紧贴材料列的左侧图标栏、
+    # 右侧空白栏（亮度低、形状不达标）一并纳入 region。
+    col_start, col_end = core_col_start, core_col_end
     selected = [c for c in useful if col_start <= c.col <= col_end and row_start <= c.row <= row_end]
     if not selected:
         return None

@@ -178,6 +178,61 @@ def test_partial_card_is_flagged_needs_review() -> None:
     assert any(c.status in (STATUS_NEEDS_REVIEW, STATUS_EMPTY) and not c.complete for c in candidates)
 
 
+def _grid_with_ui_and_partial_rows() -> np.ndarray:
+    """合成图：完整材料网格 + 左侧图标栏 + 右侧空白栏 + 顶部 UI + 底部残缺行。
+
+    材料格是浅色、高大于宽的块；侧栏/顶部 UI 是深色或宽扁块；
+    底部残缺行只有浅色块的上半部分（高/宽不足）。
+    """
+    pitch, card_w, card_h = 120, 96, 108
+    x0, y0 = 120, 120
+    rows, cols = 5, 5
+    img = np.full((y0 + (rows + 2) * pitch, x0 + (cols + 2) * pitch, 3), 25, np.uint8)
+    for row in range(rows):
+        for col in range(cols):
+            x, y = x0 + col * pitch, y0 + row * pitch
+            cv2.rectangle(img, (x, y), (x + card_w, y + card_h), (225, 225, 225), -1)
+            cv2.line(img, (x + 8, y + card_h - 16), (x + card_w - 8, y + card_h - 16), (30, 30, 30), 3)
+    # 左侧图标栏：深色底 + 小亮图标（亮度低，不应成为锚定候选）
+    for row in range(rows):
+        y = y0 + row * pitch
+        cv2.rectangle(img, (10, y), (100, y + card_h), (45, 45, 45), -1)
+        cv2.circle(img, (55, y + 50), 14, (120, 120, 120), -1)
+    # 右侧空白栏：深色
+    right_x = x0 + cols * pitch
+    for row in range(rows):
+        y = y0 + row * pitch
+        cv2.rectangle(img, (right_x, y), (right_x + card_w, y + card_h), (40, 40, 40), -1)
+    # 顶部 UI：深色宽条 + 少量偏亮但宽扁的块
+    cv2.rectangle(img, (0, 0), (img.shape[1] - 1, 80), (35, 35, 35), -1)
+    cv2.rectangle(img, (200, 20), (350, 60), (180, 180, 180), -1)
+    # 底部残缺行：浅色但只露出上半，高/宽不足
+    partial_y = y0 + rows * pitch
+    for col in range(cols):
+        x = x0 + col * pitch
+        cv2.rectangle(img, (x, partial_y), (x + card_w, partial_y + 36), (225, 225, 225), -1)
+    return img
+
+
+def test_region_excludes_ui_bars_and_partial_rows() -> None:
+    """区域只覆盖完整材料网格，不把侧栏、顶部 UI 和底部残缺行纳入。"""
+    img = _grid_with_ui_and_partial_rows()
+    region = detect_backpack_region(img)
+
+    assert region is not None
+    # 材料列是第 1..5 列（第 0 列是左侧图标栏，第 6 列是右侧空白栏）
+    assert region.col_range[0] >= 1, region.col_range
+    assert region.col_range[1] <= 5, region.col_range
+    # 材料行是第 1..5 行（第 0 行顶部 UI，第 6 行残缺）
+    assert region.row_range[0] >= 1, region.row_range
+    assert region.row_range[1] <= 5, region.row_range
+
+    filtered = detect_cards(img, region=region)
+    assert filtered
+    assert all(c.col >= 1 and c.col <= 5 for c in filtered)
+    assert all(c.row >= 1 and c.row <= 5 for c in filtered)
+
+
 def _signature(image: np.ndarray) -> tuple[tuple[int, int], tuple[int, int, int, int] | None, int]:
     grid = detect_grid_lines(image)
     region = detect_backpack_region(image)
