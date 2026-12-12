@@ -6,4 +6,5 @@ def test_modules_importable() -> None:
 
 
 def test_main_importable() -> None:
+    import desktop  # noqa: F401
     import main  # noqa: F401
