@@ -38,6 +38,10 @@ _THRESHOLD_RATIO = 0.30
 _MIN_AREA_RATIO = 0.005
 _MIN_HEIGHT_RATIO = 0.20
 _LOWER_REGION_RATIO = 0.35
+# 数量条两端的圆角边框在二值化后会形成细高的白色竖条（宽高比约 0.2~0.4），
+# 容易被误当成一个数字，既读错位数又拉低置信度。真实数字/前缀宽高比 >=0.7，
+# 用相对宽高比下限滤掉竖条；与绝对坐标无关，缩放后仍成立。
+_MIN_GLYPH_ASPECT = 0.45
 # 字形模板渲染参数。
 _RENDER_SIZE = 40
 _GLYPH_THRESHOLD = 60
@@ -117,9 +121,11 @@ def _segment_glyphs(band: np.ndarray) -> list[tuple[int, int, int, int, np.ndarr
     glyphs: list[tuple[int, int, int, int, np.ndarray]] = []
     for index in range(1, count):
         x, y, width, height, area = (int(v) for v in stats[index])
+        aspect = width / max(height, 1)
         if (
             area >= min_area
             and height >= min_height
+            and aspect >= _MIN_GLYPH_ASPECT
             and y >= lower_start
             and x + width <= binary.shape[1]
             and y + height <= binary.shape[0]

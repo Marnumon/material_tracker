@@ -53,6 +53,24 @@ def test_missing_prefix_marks_needs_review():
     assert "x 前缀" in result.failure_reason
 
 
+def _card_with_border_artifacts(text: str) -> np.ndarray:
+    """在数量条两端画细高的白色竖条，模拟卡片圆角边框被误当字符的情况。"""
+    card = _card_with_text(text)
+    band_top = int(card.shape[0] * 0.6)
+    # 左端与右端各一条细高竖条，宽高比远低于真实字形。
+    cv2.rectangle(card, (1, band_top + 4), (4, card.shape[0] - 2), 210, -1)
+    cv2.rectangle(card, (card.shape[1] - 5, band_top + 2), (card.shape[1] - 2, card.shape[0] - 1), 210, -1)
+    return card
+
+
+def test_border_artifacts_are_not_counted_as_digits():
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+    result = recognizer.recognize(_card_with_border_artifacts("x1258"))
+    assert result.status == STATUS_OK
+    assert result.quantity == 1258
+    assert result.raw_text == "x1258"
+
+
 def test_empty_card_fails_with_reason():
     recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
     result = recognizer.recognize(np.empty((0, 0, 3), dtype=np.uint8))
