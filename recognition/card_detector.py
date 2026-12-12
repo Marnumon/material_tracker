@@ -43,6 +43,20 @@ _REGION_LUMINANCE_RATIO = 0.70
 _REGION_CARD_MIN_ASPECT = 0.80
 _HARMONIC_RATIO = 0.75
 
+# 网格地基：用卡片自身颜色结构定位，不依赖背景亮度。
+# 背景可能是任意地图/画面的任意颜色，亮度谷会把相位拉到左侧图标栏或
+# 背景纹理上。卡片图标区是浅米色（HSV 高 V、低 S），在任意背景下都稳定。
+_CARD_V_MIN = 185          # 卡片浅色区的亮度下限（HSV V，0-255）
+_CARD_S_MAX = 75           # 卡片浅色区的饱和度上限（米/灰/白均低饱和）
+_CLOSE_W_RATIO = 1 / 300   # 形态学闭合核宽，按图宽比例
+_CLOSE_H_RATIO = 1 / 200   # 形态学闭合核高，按图高比例
+_BLK_W_RANGE = (0.03, 0.20)   # 卡片块宽占图宽比例（兼容高分辨率真实图与合成图）
+_BLK_H_RANGE = (0.02, 0.15)   # 卡片块高占图高比例
+_BLK_ASPECT_RANGE = (0.4, 1.2) # 卡片块高宽比
+_COL_PERIOD_RANGE = (0.05, 0.22)  # 列间距占图宽比例
+_ROW_PERIOD_RANGE = (0.08, 0.28)  # 行间距占图高比例
+_GRID_TOL_RATIO = 0.065       # 块中心距网格线多少算「对齐」，按周期比例
+
 
 @dataclass
 class CardCandidate:
@@ -77,6 +91,110 @@ class GridInfo:
     y_period: int
     x_period_score: float
     y_period_score: float
+
+
+def _card_color_mask(gray_or_bgr: np.ndarray) -> np.ndarray:
+    """提取卡片图标区的浅色（高亮低饱和）区域为二值 mask。
+
+    输入可以是 BGR 或灰度。灰度图视为 V=S=0，天然满足浅色条件，
+    使合成测试仍可用中性灰卡片。真实截图用 HSV 的 V/S 判断，
+    与背景明暗无关。
+    """
+    if gray_or_bgr.ndim == 2:
+        return np.full(gray_or_bgr.shape, 255, dtype=np.uint8)
+    hsv = cv2.cvtColor(gray_or_bgr, cv2.COLOR_BGR2HSV)
+    s, v = hsv[:, :, 1], hsv[:, :, 2]
+    return ((v > _CARD_V_MIN) & (s < _CARD_S_MAX)).astype(np.uint8) * 255
+
+
+def _card_blocks(mask: np.ndarray) -> list[tuple[float, float]]:
+    """用连通域找出疑似卡片图标区，返回各块的 (中心 x, 中心 y)。
+
+    形态学闭合先连接被图标/数量条打断的浅色区；再按尺寸与高宽比过滤，
+    排除白云、UI 条、面板文字等噪声块。所有阈值均为相对量。
+    """
+    h, w = mask.shape
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_RECT,
+        (max(5, int(w * _CLOSE_W_RATIO)), max(5, int(h * _CLOSE_H_RATIO))),
+    )
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(closed)
+    blocks: list[tuple[float, float]] = []
+    for i in range(1, n):
+        x, y, bw, bh, _ = stats[i]
+        if not (_BLK_W_RANGE[0] < bw / w < _BLK_W_RANGE[1]):
+            continue
+        if not (_BLK_H_RANGE[0] < bh / h < _BLK_H_RANGE[1]):
+            continue
+        if not (_BLK_ASPECT_RANGE[0] < bh / max(1, bw) < _BLK_ASPECT_RANGE[1]):
+            continue
+        blocks.append((x + bw / 2, y + bh / 2))
+    return blocks
+
+
+def _period_from_differences(values: list[float], low: int, high: int) -> int:
+    """用候选中心两两差分的直方图投票估计网格周期。
+
+    真卡片落在等间距网格上，其间距会聚成尖峰；随机噪声（白云等）的
+    差分分散，不会形成峰。因此比投影自相关更抗背景/噪声干扰。
+    """
+    vals = sorted(values)
+    diffs = [
+        vals[j] - vals[i]
+        for i in range(len(vals))
+        for j in range(i + 1, len(vals))
+        if low <= vals[j] - vals[i] <= high
+    ]
+    if not diffs:
+        return 0
+    hist, edges = np.histogram(diffs, bins=np.arange(low, high + 1, 1))
+    hist = cv2.GaussianBlur(hist.astype(np.float32).reshape(-1, 1), (1, 5), 0).ravel()
+    return int(edges[int(np.argmax(hist))])
+
+
+def _grid_phase(values: list[float], period: int) -> int:
+    """定网格相位：取让最多候选中心落在同一等间距网格上的相位。
+
+    相位定义在「卡片中心」上（不是缝隙）；调用方需回退半周期才能得到
+    落在缝隙的网格线。用网格一致性而非亮度谷，因此不受背景颜色影响。
+    """
+    tol = max(3, int(period * _GRID_TOL_RATIO))
+    best_score, best_phase = -np.inf, 0
+    for phase in range(period):
+        resid = [min((v - phase) % period, (phase - v) % period) for v in values]
+        inside = [r for r in resid if r <= tol]
+        score = len(inside) - sum(inside) / tol
+        if score > best_score:
+            best_score, best_phase = score, phase
+    return best_phase
+
+
+def _card_grid_lines(image: np.ndarray) -> tuple[list[int], list[int], int, int]:
+    """从卡片自身结构生成网格线，返回 (xs, ys, x_period, y_period)。
+
+    无法可靠定位时返回空线列表，由调用方降级。网格线落在卡片缝隙
+    （相位回退半周期），供 detect_cards 逐单元细化卡片边界。
+    """
+    h, w = image.shape[:2]
+    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    blocks = _card_blocks(_card_color_mask(image))
+    if len(blocks) < 4:
+        return [], [], 0, 0
+    xs = [b[0] for b in blocks]
+    ys = [b[1] for b in blocks]
+    px = _period_from_differences(
+        xs, int(w * _COL_PERIOD_RANGE[0]), int(w * _COL_PERIOD_RANGE[1])
+    )
+    py = _period_from_differences(
+        ys, int(h * _ROW_PERIOD_RANGE[0]), int(h * _ROW_PERIOD_RANGE[1])
+    )
+    if px < 4 or py < 4:
+        return [], [], px, py
+    phx, phy = _grid_phase(xs, px), _grid_phase(ys, py)
+    xs_lines = list(range(phx - px // 2, w, px))
+    ys_lines = list(range(phy - py // 2, h, py))
+    return xs_lines, ys_lines, px, py
 
 
 def _smooth(profile: np.ndarray, length: int) -> np.ndarray:
@@ -228,16 +346,26 @@ def _lines_from_profile(profile: np.ndarray) -> tuple[list[int], int, float]:
 
 
 def detect_grid_lines(image: np.ndarray) -> GridInfo:
-    """检测图像中的主导网格线。输入为 BGR 或灰度 numpy 数组。"""
+    """检测图像中的主导网格线。输入为 BGR 或灰度 numpy 数组。
+
+    网格地基是卡片自身的浅色结构，而非背景亮度：背景可能是任意地图/
+    画面的任意颜色，亮度谷会把相位拉到图标栏或背景纹理上。先用卡片
+    连通域的差分投票定周期、网格一致性定相位；卡片块不足时降级到旧
+    的边缘自相关 + 亮度谷方法。
+    """
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    xs, ys, px, py = _card_grid_lines(image)
+    if xs and ys and px >= 4 and py >= 4:
+        return GridInfo(xs, ys, px, py, 1.0, 1.0)
+    # 降级：卡片色结构不可辨时，仍用投影法给出可用网格。已知限制：
+    # 整幅画面为纯净浅色、浅卡片与背景同色时此路径相位可能受背景影响；
+    # 真实背包界面必有深色 UI 面板，浅背景不会铺满全屏，主路径通常生效。
     edges = cv2.Canny(gray, 50, 150)
-    # 周期由边缘投影估计（自相关稳健），相位由亮度投影的谷确定：
-    # 卡片底浅、缝隙深，谷稳定落在卡片边界；边缘投票会被图标边缘带偏。
     brightness_x = gray.mean(axis=0).astype(np.float64)
     brightness_y = gray.mean(axis=1).astype(np.float64)
-    xs, x_period, x_score = _lines_from_profiles(edges.sum(axis=0), brightness_x)
-    ys, y_period, y_score = _lines_from_profiles(edges.sum(axis=1), brightness_y)
-    return GridInfo(xs, ys, x_period, y_period, x_score, y_score)
+    fx, x_period, x_score = _lines_from_profiles(edges.sum(axis=0), brightness_x)
+    fy, y_period, y_score = _lines_from_profiles(edges.sum(axis=1), brightness_y)
+    return GridInfo(fx, fy, x_period, y_period, x_score, y_score)
 
 
 def _outer_strong_edge(profile: np.ndarray, start: int, end: int, first: bool) -> int:

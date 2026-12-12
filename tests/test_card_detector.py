@@ -19,10 +19,15 @@ def _synthetic_grid(
     offset_x: int,
     offset_y: int,
     skip: set[tuple[int, int]] | None = None,
+    background: tuple[int, int, int] = (25, 25, 25),
 ) -> tuple[np.ndarray, list[tuple[int, int, int, int]]]:
-    """生成规则卡片网格，返回图像与真实卡片框。"""
+    """生成规则卡片网格，返回图像与真实卡片框。
+
+    background 为 BGR 背景色，可模拟任意地图/光照下的背景。
+    卡片本身保持浅灰（低饱和高亮），与背景颜色无关。
+    """
     skip = skip or set()
-    img = np.full((height, width, 3), 25, dtype=np.uint8)
+    img = np.full((height, width, 3), background, dtype=np.uint8)
     boxes: list[tuple[int, int, int, int]] = []
     row = 0
     y = offset_y
@@ -292,3 +297,44 @@ def test_deharmonic_rejects_doubled_period() -> None:
     acf2[150 - lo] = 0.2
     got2, _ = _deharmonic(300, acf2, lo)
     assert got2 == 300
+
+
+# 背景无关性：同一网格在不同背景色下，周期、相位与卡片框应保持一致。
+# 覆盖真实背包可能打开的几类场景：暗场景、亮天空、绿地、深水。
+# 卡片图标区是低饱和浅米色，这些场景背景要么低亮度、要么高饱和，
+# 能与卡片分离；极浅纯白场景在真实游戏中会被 UI 遮挡，不在覆盖范围内。
+_BACKGROUND_COLORS = [
+    (25, 25, 25),     # 暗色场景
+    (235, 190, 120),  # 亮蓝天（BGR）
+    (90, 170, 70),    # 绿地
+    (120, 80, 45),    # 深水/夜景
+]
+
+
+def _grid_signature(background: tuple[int, int, int]) -> tuple:
+    img, boxes = _synthetic_grid(
+        900, 700, pitch=140, card_w=112, card_h=100,
+        offset_x=70, offset_y=60, background=background,
+    )
+    grid = detect_grid_lines(img)
+    cards = [c for c in detect_cards(img, grid) if c.status == STATUS_OK]
+    aligned = sum(
+        1 for c in cards
+        if any(
+            abs(c.bbox[0] - b[0]) <= 14 and abs(c.bbox[1] - b[1]) <= 14
+            for b in boxes
+        )
+    )
+    return (grid.x_period, grid.y_period), tuple(grid.x_lines[:6]), aligned
+
+
+def test_grid_is_invariant_to_background_color() -> None:
+    """网格地基只依赖卡片自身结构，不随背景颜色改变。"""
+    signatures = [_grid_signature(bg) for bg in _BACKGROUND_COLORS]
+    base_period, base_lines, base_aligned = signatures[0]
+
+    for bg, (period, lines, aligned) in zip(_BACKGROUND_COLORS, signatures):
+        assert period == base_period, f"背景 {bg} 的周期漂移: {period} vs {base_period}"
+        assert lines == base_lines, f"背景 {bg} 的列线漂移: {lines} vs {base_lines}"
+        assert aligned >= 12, f"背景 {bg} 下对齐的卡片过少: {aligned}"
+    assert base_aligned >= 12
