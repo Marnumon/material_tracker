@@ -7,7 +7,7 @@ OpenCV 字符分割 + 字符模板匹配
 不依赖 RapidOCR。
 
 实验脚本（非业务链路）：请从项目根目录运行 python experiments/quantity_ocr.py
-局限：硬编码样本卡片坐标与已知数量 x40718；字符模板库 data/char_templates/ 尚未建立。
+局限：硬编码样本卡片坐标与已知数量 x40718；字符模板库 data/char_templates/ 目前为空。
 局限：MODE 需手工改为 recognize 才能识别，结果未经过独立样本验证。
 """
 
