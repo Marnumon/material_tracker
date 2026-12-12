@@ -107,3 +107,64 @@ def test_partial_card_is_flagged_needs_review() -> None:
     candidates = detect_cards(img)
 
     assert any(c.status in (STATUS_NEEDS_REVIEW, STATUS_EMPTY) and not c.complete for c in candidates)
+
+
+def _signature(image: np.ndarray) -> tuple[tuple[int, int], tuple[int, int, int, int] | None, int]:
+    grid = detect_grid_lines(image)
+    region = detect_backpack_region(image)
+    cards = detect_cards(image, grid, region)
+    return (grid.x_period, grid.y_period), (region.bbox if region else None), len(cards)
+
+
+def test_translation_preserves_period_and_geometry() -> None:
+    """同背景色填充的平移不应改变周期、候选数与区域几何。"""
+    img, _ = _synthetic_grid(1000, 700, pitch=140, card_w=110, card_h=96, offset_x=60, offset_y=50)
+    base = _signature(img)
+
+    dx, dy = 53, 31
+    shifted = np.pad(img, ((dy, dy), (dx, dx), (0, 0)), mode="constant", constant_values=25)
+    moved = _signature(shifted)
+
+    assert moved[0] == base[0], "周期不应随平移改变"
+    assert moved[2] == base[2], "候选数不应随平移改变"
+    assert moved[1] is not None and base[1] is not None
+    # 右下角应精确平移；宽度应保持不变
+    assert abs(moved[1][2] - base[1][2] - dx) <= 2
+    assert abs(moved[1][3] - base[1][3] - dy) <= 2
+    assert abs((moved[1][2] - moved[1][0]) - (base[1][2] - base[1][0])) <= 2
+
+
+def test_scaling_preserves_period_ratio_and_normalized_geometry() -> None:
+    """缩放应使周期按比例变化，归一化后的区域几何保持一致。"""
+    img, _ = _synthetic_grid(1000, 700, pitch=140, card_w=110, card_h=96, offset_x=60, offset_y=50)
+    base = _signature(img)
+
+    scale = 0.8
+    small = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    shrunk = _signature(small)
+
+    assert abs(shrunk[0][0] - base[0][0] * scale) <= 2, "x 周期应按比例缩放（不能取倍频）"
+    assert abs(shrunk[0][1] - base[0][1] * scale) <= 2, "y 周期应按比例缩放（不能取倍频）"
+    assert shrunk[2] == base[2], "候选数不应随缩放改变"
+    assert shrunk[1] is not None and base[1] is not None
+    norm_x2 = shrunk[1][2] / scale
+    assert abs(norm_x2 - base[1][2]) <= 3
+
+
+def test_deharmonic_rejects_doubled_period() -> None:
+    """自相关全局最大落在 2P 时，应降到基频 P。"""
+    from recognition.card_detector import _deharmonic
+
+    lo = 20
+    acf = np.zeros(400)  # 对应 lag 20..419
+    acf[300 - lo] = 1.0  # 全局最大在 2P=300
+    acf[150 - lo] = 0.9  # 基频 P=150 处有接近的峰
+    got, _ = _deharmonic(300, acf, lo)
+    assert got == 150
+
+    # 子周期处没有明显峰时，不应降级
+    acf2 = np.zeros(400)
+    acf2[300 - lo] = 1.0
+    acf2[150 - lo] = 0.2
+    got2, _ = _deharmonic(300, acf2, lo)
+    assert got2 == 300

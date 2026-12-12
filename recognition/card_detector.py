@@ -31,6 +31,7 @@ _TEXTURE_EMPTY_RATIO = 0.20
 _TEXTURE_REVIEW_RATIO = 0.50
 _CONFIDENCE_REVIEW = 0.35
 _REGION_DENSITY_RATIO = 0.60
+_HARMONIC_RATIO = 0.75
 
 
 @dataclass
@@ -76,38 +77,75 @@ def _smooth(profile: np.ndarray, length: int) -> np.ndarray:
     return cv2.GaussianBlur(profile.astype(np.float32), (k, 1), 0).ravel()
 
 
+def _deharmonic(best: int, acf: np.ndarray, lo: int) -> tuple[int, float]:
+    """若全局最大峰落在倍频，降到存在接近峰的最小子周期。
+
+    acf[lag - lo] 为 lag 处的自相关值。缩放后插值会让基频分数略低于
+    倍频（2P），直接取全局最大会误判为 2P。
+    """
+    best_score = float(acf[best - lo])
+    for div in (2, 3, 4):
+        sub = best / div
+        if sub < lo:
+            continue
+        si = int(round(sub)) - lo
+        window = acf[max(0, si - 2) : min(acf.size, si + 3)]
+        if window.size and float(window.max()) >= best_score * _HARMONIC_RATIO:
+            best = int(round(sub))
+            best_score = float(window.max())
+    return best, best_score
+
+
 def _dominant_period(profile: np.ndarray) -> tuple[int, float]:
-    """用自相关估计主导周期，返回 (周期, score)。"""
+    """用自相关估计主导周期，并对倍频降阶，返回 (周期, score)。"""
     n = len(profile)
     v = profile.astype(np.float64) - profile.mean()
     lo = max(4, int(n * _MIN_LAG_RATIO))
-    hi = max(lo + 1, int(n * _MAX_LAG_RATIO))
-    scores: list[tuple[float, int]] = []
-    for lag in range(lo, min(hi, n - 1)):
-        score = float(np.dot(v[: n - lag], v[lag:]) / (n - lag))
-        scores.append((score, lag))
-    best_score = max(s for s, _ in scores)
-    # 倍频（2P、3P）与基频的自相关分数很接近，优先取接近最高分的最小周期
-    for score, lag in scores:
-        if score >= best_score * 0.95:
-            return lag, score
-    return scores[0][1], scores[0][0]
+    hi = min(max(lo + 1, int(n * _MAX_LAG_RATIO)), n - 1)
+    acf = np.array([float(np.dot(v[: n - lag], v[lag:]) / (n - lag)) for lag in range(lo, hi)])
+    if acf.size == 0:
+        return lo, 0.0
+    best = int(np.argmax(acf)) + lo
+    return _deharmonic(best, acf, lo)
 
 
 def _best_phase(profile: np.ndarray, period: int) -> int:
-    """在 0..period-1 中选择投影能量最强的相位。"""
+    """用相位投票的中位数选相位。
+
+    求和会被单条超强边界线（如窗口 padding 造成的人造边）主导，
+    改用中位数：它只反映大多数网格线共有的相位，对个别离群峰鲁棒。
+    """
     n = len(profile)
     best_phase = 0
-    best_energy = -np.inf
+    best_value = -np.inf
     for phase in range(period):
         idx = np.arange(phase, n, period)
-        if len(idx) == 0:
+        if idx.size < 3:
             continue
-        energy = float(profile[idx].sum())
-        if energy > best_energy:
-            best_energy = energy
+        value = float(np.median(profile[idx]))
+        if value > best_value:
+            best_value = value
             best_phase = phase
     return best_phase
+
+
+def _snap_lines(profile: np.ndarray, lines: list[int], period: int) -> list[int]:
+    """把每条网格线吸附到邻域内的真实边缘峰。
+
+    相位只决定线的粗略位置；吸附让线落在真实卡片边界上，
+    从而与图像起点无关，平移/缩放后线仍对应同样的物理边界。
+    """
+    window = max(2, period // 8)
+    snapped: list[int] = []
+    for line in lines:
+        lo = max(1, line - window)
+        hi = min(len(profile) - 1, line + window + 1)
+        if lo >= hi:
+            snapped.append(line)
+            continue
+        segment = profile[lo:hi]
+        snapped.append(lo + int(np.argmax(segment)))
+    return sorted(set(snapped))
 
 
 def _lines_from_profile(profile: np.ndarray) -> tuple[list[int], int, float]:
@@ -115,6 +153,7 @@ def _lines_from_profile(profile: np.ndarray) -> tuple[list[int], int, float]:
     period, score = _dominant_period(smoothed)
     phase = _best_phase(smoothed, period)
     lines = list(range(phase, len(profile), period))
+    lines = _snap_lines(smoothed, lines, period)
     return lines, period, score
 
 
@@ -177,8 +216,7 @@ def detect_cards(
     xs = [0] + [x for x in grid.x_lines if 0 < x < w] + [w]
     ys = [0] + [y for y in grid.y_lines if 0 < y < h] + [h]
 
-    textures: list[float] = []
-    raw: list[tuple[int, int, tuple[int, int, int, int], float, bool]] = []
+    raw: list[tuple[int, int, tuple[int, int, int, int], float, float, bool]] = []
 
     for row, (y0, y1) in enumerate(zip(ys, ys[1:])):
         for col, (x0, x1) in enumerate(zip(xs, xs[1:])):
@@ -211,16 +249,14 @@ def detect_cards(
                 rx1, ry1, rx2, ry2 = region.bbox
                 if not (rx1 <= cx <= rx2 and ry1 <= cy <= ry2):
                     continue
-            textures.append(texture)
-            raw.append((row, col, bbox, confidence, complete))
+            raw.append((row, col, bbox, confidence, texture, complete))
 
     if not raw:
         return []
 
-    median_texture = float(np.median(textures)) + 1e-6
+    median_texture = float(np.median([r[4] for r in raw])) + 1e-6
     candidates: list[CardCandidate] = []
-    for row, col, bbox, confidence, complete in raw:
-        texture = textures[len(candidates)]
+    for row, col, bbox, confidence, texture, complete in raw:
         if texture < median_texture * _TEXTURE_EMPTY_RATIO:
             candidates.append(
                 CardCandidate(bbox, row, col, confidence, STATUS_EMPTY, complete, "单元纹理过弱")
@@ -280,13 +316,15 @@ def detect_backpack_region(image: np.ndarray) -> BackpackRegion | None:
 
     col_start, col_end = _longest_run(cols)
     row_start, row_end = _longest_run(rows)
-    xs = [0] + [x for x in grid.x_lines if 0 < x < w] + [w]
-    ys = [0] + [y for y in grid.y_lines if 0 < y < h] + [h]
-    x1 = xs[min(col_start, len(xs) - 2)]
-    x2 = xs[min(col_end + 1, len(xs) - 1)]
-    y1 = ys[min(row_start, len(ys) - 2)]
-    y2 = ys[min(row_end + 1, len(ys) - 1)]
-
     selected = [c for c in useful if col_start <= c.col <= col_end and row_start <= c.row <= row_end]
+    if not selected:
+        return None
+
+    # 区域坐标取入选候选真实 bbox 的并集，避免依赖网格线索引到坐标的映射；
+    # 这样相位变化只改变索引编号，不改变区域的实际像素位置。
+    x1 = min(c.bbox[0] for c in selected)
+    y1 = min(c.bbox[1] for c in selected)
+    x2 = max(c.bbox[2] for c in selected)
+    y2 = max(c.bbox[3] for c in selected)
     confidence = len(selected) / max(1, (col_end - col_start + 1) * (row_end - row_start + 1))
     return BackpackRegion((x1, y1, x2, y2), (col_start, col_end), (row_start, row_end), confidence)
