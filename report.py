@@ -26,7 +26,7 @@ import os
 import sys
 from typing import Any
 
-from inventory import task
+from inventory import display_names, task
 from modules import storage
 
 SEVERITY_LABEL = {"high": "高", "medium": "中", "low": "低"}
@@ -196,6 +196,7 @@ def _metrics_html(result: dict[str, Any]) -> str:
 def _unmatched_html(
     result: dict[str, Any],
     sources: dict[str, str] | None = None,
+    names: dict[str, str] | None = None,
 ) -> str:
     items = list(result.get("unmatched", []))
     items.sort(
@@ -222,7 +223,7 @@ def _unmatched_html(
         rows.append(
             f'<tr class="sev-{severity}">'
             f'<td><span class="badge {severity}">{SEVERITY_LABEL[severity]}</span></td>'
-            f"<td>{_e(material_id)} {_source_badge(source)}</td>"
+            f"<td>{_e(display_names.display_with_id(material_id, names))} {_source_badge(source)}</td>"
             f"<td>仅 {side}</td>"
             f"<td class='num'>{_fmt(item.get('quantity', 0))}</td>"
             f"<td class='reason'>{_e(item.get('reason', ''))}</td>"
@@ -246,6 +247,7 @@ def _diff_table(
     label: str,
     up: bool,
     sources: dict[str, str] | None = None,
+    names: dict[str, str] | None = None,
 ) -> str:
     if not items:
         return (
@@ -266,7 +268,7 @@ def _diff_table(
         material_id = str(item.get("material_id", ""))
         source = (sources or {}).get(material_id, "machine")
         rows.append(
-            f"<tr{row_cls}><td>{_e(material_id)} {_source_badge(source)}{flag}{reason_cell}</td>"
+            f"<tr{row_cls}><td>{_e(display_names.display_with_id(material_id, names))} {_source_badge(source)}{flag}{reason_cell}</td>"
             f"<td class='num'>{_fmt(item.get('before', 0))}</td>"
             f"<td class='num'>{_fmt(item.get('after', 0))}</td>"
             f"<td class='num {cls}'>{sign}{_fmt(delta)}</td></tr>"
@@ -280,7 +282,10 @@ def _diff_table(
     """
 
 
-def _corrections_html(corrections: dict[str, Any] | None) -> str:
+def _corrections_html(
+    corrections: dict[str, Any] | None,
+    names: dict[str, str] | None = None,
+) -> str:
     """单独列出用户修正、跳过项与无效项，保证最终展示可追溯。"""
     data = corrections or {}
     applied = data.get("applied", []) or []
@@ -301,6 +306,7 @@ def _corrections_html(corrections: dict[str, Any] | None) -> str:
         kind = str(item.get("type", ""))
         phase = str(item.get("phase", ""))
         material_id = str(item.get("material_id", ""))
+        material_label = display_names.display_with_id(material_id, names)
         if kind == "set_material":
             original = item.get("original")
             if isinstance(original, dict) and original.get("quantity") is not None:
@@ -308,13 +314,13 @@ def _corrections_html(corrections: dict[str, Any] | None) -> str:
             else:
                 original_text = "未识别"
             detail = (
-                f"阶段 {phase} · {material_id}："
+                f"阶段 {phase} · {material_label}："
                 f"{original_text} → {_fmt(item.get('quantity', 0))}"
             )
         elif kind == "remove_material":
-            detail = f"阶段 {phase} · {material_id}：已删除"
+            detail = f"阶段 {phase} · {material_label}：已删除"
         else:
-            detail = f"阶段 {phase} · {material_id}：{kind}"
+            detail = f"阶段 {phase} · {material_label}：{kind}"
         rows.append(
             f"<tr><td>{_source_badge('user')}</td><td>{_e(detail)}</td>"
             f'<td class="reason">{_e(item.get("reason", ""))}</td></tr>'
@@ -405,6 +411,7 @@ def build_html(
     corrections: dict[str, Any] | None = None,
     data_source: str = "raw",
     raw_comparison: dict[str, Any] | None = None,
+    names: dict[str, str] | None = None,
 ) -> str:
     """纯函数：由报告数据 payload 生成完整 HTML 字符串。"""
     fix_data = corrections or {}
@@ -440,13 +447,13 @@ def build_html(
   </div>
   {_raw_comparison_note(raw_comparison, result)}
   {_metrics_html(result)}
-  {_unmatched_html(result, sources)}
+  {_unmatched_html(result, sources, names)}
   <div class="card">
-    {_diff_table(result.get('increased', []), '增加', True, sources)}
+    {_diff_table(result.get('increased', []), '增加', True, sources, names)}
     <div style="height:14px"></div>
-    {_diff_table(result.get('decreased', []), '减少', False, sources)}
+    {_diff_table(result.get('decreased', []), '减少', False, sources, names)}
   </div>
-  {_corrections_html(fix_data)}
+  {_corrections_html(fix_data, names)}
   {_snapshots_html(before, after)}
   <div class="footer">数据源：{_e(footer_source)}</div>
 </div>
@@ -531,6 +538,7 @@ def generate_report(task_id: str, analysis_dir: str) -> str | None:
     from datetime import datetime
 
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    names = display_names.load()
     document = build_html(
         task_id,
         result,
@@ -540,6 +548,7 @@ def generate_report(task_id: str, analysis_dir: str) -> str | None:
         corrections=corrections,
         data_source=data_source,
         raw_comparison=raw_comparison,
+        names=names,
     )
     path = os.path.join(analysis_dir, "report.html")
     try:

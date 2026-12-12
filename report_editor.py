@@ -35,7 +35,7 @@ from urllib.parse import urlparse
 
 import report
 import report_data
-from inventory import corrections, task
+from inventory import corrections, display_names, task
 from modules import storage
 
 DEFAULT_HOST = "127.0.0.1"
@@ -475,6 +475,21 @@ def build_editor_html(task_id: str, payload: dict[str, Any]) -> str:
     )
     detail = _reasons_html(skipped) + _reasons_html(invalid)
 
+    aliases = display_names.load()
+    alias_items = [
+        f"<li>{_e(key)} → {_e(value)}</li>"
+        for key, value in sorted(aliases.items())
+    ]
+    alias_card = ""
+    if alias_items:
+        alias_card = f"""
+  <div class="card">
+    <h2>材料显示名 <span class="sub" style="display:inline">· 只读，来自 material_names.json</span></h2>
+    <div class="note">下方编辑使用稳定材料 ID；显示名只影响只读报告，改这里请直接编辑 material_names.json。</div>
+    <ul class="reasons">{''.join(alias_items)}</ul>
+  </div>
+  """
+
     def phase_block(phase: str, title: str) -> str:
         return f"""
     <div class="card">
@@ -515,6 +530,7 @@ def build_editor_html(task_id: str, payload: dict[str, Any]) -> str:
     <div class="sub" style="margin:10px 0 0">{_e(summary)}</div>
     {detail}
   </div>
+  {alias_card}
   {phase_block('before', 'BEFORE 快照')}
   {phase_block('after', 'AFTER 快照')}
   <div class="footer">服务仅监听本机 127.0.0.1；关闭窗口或按 Ctrl+C 停止编辑服务。</div>

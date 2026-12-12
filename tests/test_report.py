@@ -157,6 +157,61 @@ def test_unmatched_sorted_by_severity_then_quantity() -> None:
     assert html.index("高大") < html.index("高小") < html.index(">低 ")
 
 
+def test_build_html_shows_display_alias_with_stable_id() -> None:
+    """配置别名时显示「别名（ID）」，增减表与无法比较表都可追溯稳定键。"""
+    result = _result(
+        [
+            {
+                "material_id": "wood",
+                "present_in": "before",
+                "quantity": 5,
+                "reason": "",
+                "severity": "high",
+            }
+        ]
+    )
+    result["increased"] = [
+        {"material_id": "wood", "before": 1, "after": 2, "delta": 1}
+    ]
+    html = report.build_html(
+        "t1",
+        result,
+        _snap("before"),
+        _snap("after"),
+        "now",
+        names={"wood": "木材"},
+    )
+    assert html.count("木材（wood）") >= 2  # 增减表 + 无法比较表
+
+
+def test_build_html_no_alias_shows_plain_id() -> None:
+    """未配置别名时只显示 ID，不产生空的括号。"""
+    html = report.build_html(
+        "t1",
+        _result(),
+        _snap("before"),
+        _snap("after"),
+        "now",
+        names={},
+    )
+    assert "蜂窝" in html
+    assert "（）" not in html
+
+
+def test_build_html_escapes_alias() -> None:
+    """别名含尖括号时被转义。"""
+    html = report.build_html(
+        "t1",
+        _result(),
+        _snap("before"),
+        _snap("after"),
+        "now",
+        names={"蜂窝": "<蜂>巢"},
+    )
+    assert "&lt;蜂&gt;巢（蜂窝）" in html
+    assert "<蜂>巢" not in html
+
+
 def test_generate_report_missing_json_returns_none(tmp_path) -> None:
     assert report.generate_report("t1", str(tmp_path)) is None
 

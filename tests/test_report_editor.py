@@ -203,6 +203,30 @@ def test_build_editor_html_is_self_contained_and_escaped() -> None:
     assert "src=\"http" not in document
 
 
+def test_build_editor_html_shows_alias_readonly_and_escaped(monkeypatch) -> None:
+    """别名以只读卡片显示且转义；编辑输入仍用稳定 ID。"""
+    monkeypatch.setattr(
+        report_editor.display_names,
+        "load",
+        lambda: {"wood": "木材<改>", "stone": "石头"},
+    )
+    payload = {
+        "raw": {"before": {"materials": {}}, "after": {"materials": {}}},
+        "final": {
+            "before": {"materials": {"wood": {"material_id": "wood", "quantity": 1, "stack_count": 1, "source": "machine"}}},
+            "after": {"materials": {}},
+        },
+        "corrections": {"applied": [], "skipped": [], "invalid": []},
+    }
+    document = report_editor.build_editor_html("t1", payload)
+    assert "材料显示名" in document
+    assert "木材&lt;改&gt;" in document
+    assert "木材<改>" not in document
+    # 编辑数据里仍是稳定 ID，不含别名；别名里的 < 被 JSON 转义，未污染编辑数据。
+    assert '"wood": {' in document
+    assert "木材\\u003c改\\u003e" not in document  # 别名未写入编辑数据
+
+
 def test_local_server_serves_and_saves(tmp_path) -> None:
     analysis_dir = str(tmp_path / "analysis")
     os.makedirs(analysis_dir)
