@@ -122,6 +122,8 @@ class ComparisonResult:
     increased: list[Difference] = field(default_factory=list)
     decreased: list[Difference] = field(default_factory=list)
     net: list[Difference] = field(default_factory=list)
+    completeness: str = "complete"  # complete / incomplete / needs_review
+    failure_reason: str = ""
 
 
 @dataclass

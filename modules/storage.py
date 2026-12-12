@@ -1,51 +1,73 @@
-"""JSON 读写模块。
+"""JSON 存储模块。
 
 职责：
-- 保存/加载快照（采集前、采集后）。
-- 保存/加载差值结果。
-- 所有文件放在 data/ 目录下，文件名带时间戳。
+- 保存/加载库存快照与差值结果，统一加 schema_version 封装。
+- 写文件用 UTF-8 + ensure_ascii=False，保证中文材料名可读。
+- 文件损坏或缺失时返回空结构，不抛异常到调用方。
 """
 
+from __future__ import annotations
+
+import json
+import os
 from typing import Any, Dict
 
+from models.schema import SCHEMA_VERSION, envelope
 
-def save_snapshot(snapshot: Dict[str, Any], path: str) -> bool:
-    """将一次快照写入 JSON 文件。
+SNAPSHOT_KIND = "snapshot"
+RESULT_KIND = "comparison_result"
 
-    Args:
-        snapshot: 快照对象，形如
-            {"timestamp": "2026-12-10T15:30:00", "materials": {"铁矿石": 152}}。
-        path: 目标 JSON 路径。
 
-    Returns:
-        成功返回 True，失败返回 False。
-    """
-    # TODO(阶段3): json.dump（ensure_ascii=False, indent=2）
-    raise NotImplementedError("阶段3 实现")
+def _write_json(payload: Dict[str, Any], path: str) -> bool:
+    try:
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        return True
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"[storage] 写入失败：{path}（{exc}）")
+        return False
+
+
+def _read_json(path: str) -> Dict[str, Any]:
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:
+        print(f"[storage] 读取失败：{path}（{exc}）")
+        return {}
+
+
+def save_snapshot(snapshot: Any, path: str) -> bool:
+    """保存 InventorySnapshot（或等价 dataclass），自动加 schema 封装。"""
+    return _write_json(envelope(SNAPSHOT_KIND, snapshot), path)
 
 
 def load_snapshot(path: str) -> Dict[str, Any]:
-    """从 JSON 文件读取快照。
-
-    Args:
-        path: JSON 路径。
-
-    Returns:
-        快照字典；文件不存在或解析失败时返回空 dict。
-    """
-    # TODO(阶段3): json.load
-    raise NotImplementedError("阶段3 实现")
+    """读取快照文件，返回带 schema_version 的字典；失败返回空 dict。"""
+    return _read_json(path)
 
 
-def save_result(result: Dict[str, Any], path: str) -> bool:
-    """保存差值结果到 JSON 文件。
+def save_result(result: Any, path: str) -> bool:
+    """保存 ComparisonResult（或等价 dataclass），自动加 schema 封装。"""
+    return _write_json(envelope(RESULT_KIND, result), path)
 
-    Args:
-        result: comparator.compare() 的返回值。
-        path: 目标 JSON 路径。
 
-    Returns:
-        成功返回 True，失败返回 False。
-    """
-    # TODO(阶段3): json.dump
-    raise NotImplementedError("阶段3 实现")
+def load_result(path: str) -> Dict[str, Any]:
+    """读取差值结果文件，返回带 schema_version 的字典；失败返回空 dict。"""
+    return _read_json(path)
+
+
+def save_raw(payload: Dict[str, Any], path: str) -> bool:
+    """保存已经封装好的字典，不重复加 envelope（用于测试与迁移）。"""
+    return _write_json(payload, path)
+
+
+def check_schema(payload: Dict[str, Any]) -> bool:
+    """校验字典是否带当前 schema_version，防止旧数据误读。"""
+    return payload.get("schema_version") == SCHEMA_VERSION

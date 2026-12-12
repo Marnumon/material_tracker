@@ -1,0 +1,231 @@
+"""阶段 4：跨截图堆叠格关联。
+
+输入是每个截图里已经识别好的卡片观察（身份 + 数量结果），
+输出是跨帧去重后的堆叠格列表 LinkedStack。
+
+核心原则：
+- 帧间行偏移必须由数据估计（用两帧里 ok 的字段一致性投票），绝不写死。
+- 同一堆叠格在多帧重复出现时只保留一份，数量不累加。
+- 字段冲突 / 失败保留状态与原因，不猜测、不强行合并。
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from models.schema import (
+    STATUS_NEEDS_REVIEW,
+    STATUS_OK,
+    IdentityResult,
+    QuantityResult,
+)
+
+# 行偏移搜索范围：截图滚动通常只跨几行，限制范围避免偶然一致。
+_DEFAULT_MAX_OFFSET = 12
+# 接受偏移所需的最小一致投票数：低于此值认为两帧无可关联证据。
+_DEFAULT_MIN_VOTES = 3
+
+
+@dataclass
+class CellObservation:
+    """一张截图里、某一网格单元的一次卡片观察。"""
+
+    row: int
+    col: int
+    identity: IdentityResult
+    quantity: QuantityResult
+    observation_id: str = ""
+    screenshot_path: str = ""
+    status: str = STATUS_OK
+    failure_reason: str = ""
+
+
+@dataclass
+class FrameCells:
+    """一张截图的全部卡片观察。"""
+
+    frame_id: str
+    cells: list[CellObservation] = field(default_factory=list)
+
+
+@dataclass
+class LinkedStack:
+    """跨帧关联后的一个堆叠格（同一物理格的多帧观察合并结果）。"""
+
+    stack_id: str
+    row: int
+    col: int
+    identity: IdentityResult
+    quantity: QuantityResult
+    source_frames: list[str] = field(default_factory=list)
+    observation_ids: list[str] = field(default_factory=list)
+    link_status: str = STATUS_OK
+    link_confidence: float = 0.0
+    failure_reason: str = ""
+
+
+def _vote(a: FrameCells, b: FrameCells, offset: int) -> int:
+    """给定 b.row + offset == a.row 的假设，统计两帧字段一致的证据数。
+
+    身份和数量各算一票，但只统计双方都是 ok 的字段——
+    待复核/失败字段不参与投票，避免猜测值制造虚假的偏移证据。
+    """
+    map_a = {(c.row, c.col): c for c in a.cells}
+    votes = 0
+    for cell in b.cells:
+        counterpart = map_a.get((cell.row + offset, cell.col))
+        if counterpart is None:
+            continue
+        if (
+            cell.identity.status == STATUS_OK
+            and counterpart.identity.status == STATUS_OK
+            and cell.identity.material_id == counterpart.identity.material_id
+        ):
+            votes += 1
+        if (
+            cell.quantity.status == STATUS_OK
+            and counterpart.quantity.status == STATUS_OK
+            and cell.quantity.quantity == counterpart.quantity.quantity
+        ):
+            votes += 1
+    return votes
+
+
+def estimate_row_offset(
+    reference: FrameCells,
+    candidate: FrameCells,
+    max_offset: int = _DEFAULT_MAX_OFFSET,
+    min_votes: int = _DEFAULT_MIN_VOTES,
+) -> int | None:
+    """估计 candidate 相对 reference 的行偏移 d，使 candidate.row + d == reference.row。
+
+    返回 None 表示没有足够证据关联（两帧可能是不同的采集轮次或内容）。
+    """
+    best_offset, best_votes = None, 0
+    for offset in range(-max_offset, max_offset + 1):
+        votes = _vote(reference, candidate, offset)
+        if votes > best_votes:
+            best_offset, best_votes = offset, votes
+    if best_offset is None or best_votes < min_votes:
+        return None
+    return best_offset
+
+
+def _merge_identity(results: list[IdentityResult]) -> tuple[IdentityResult, bool]:
+    """合并同一格的多帧身份。返回（合并结果，是否冲突）。"""
+    ok = [r for r in results if r.status == STATUS_OK]
+    if not ok:
+        # 没有任何成功的识别：保留最优先的状态与原因。
+        pick = next((r for r in results if r.status == STATUS_NEEDS_REVIEW), results[0])
+        return pick, False
+    ids = {r.material_id for r in ok}
+    if len(ids) == 1 and None not in ids:
+        return IdentityResult(
+            material_id=next(iter(ids)),
+            confidence=max(r.confidence for r in ok),
+            status=STATUS_OK,
+        ), False
+    # 多帧给出不同身份 -> 冲突，不猜测。
+    return IdentityResult(
+        confidence=min(r.confidence for r in ok),
+        status=STATUS_NEEDS_REVIEW,
+        failure_reason=f"跨帧身份不一致：{sorted(str(x) for x in ids)}",
+    ), True
+
+
+def _merge_quantity(results: list[QuantityResult]) -> tuple[QuantityResult, bool]:
+    """合并同一格的多帧数量。返回（合并结果，是否冲突）。"""
+    ok = [r for r in results if r.status == STATUS_OK]
+    if not ok:
+        pick = next((r for r in results if r.status == STATUS_NEEDS_REVIEW), results[0])
+        return pick, False
+    values = {r.quantity for r in ok}
+    if len(values) == 1 and None not in values:
+        return QuantityResult(
+            quantity=next(iter(values)),
+            raw_text=next((r.raw_text for r in ok if r.raw_text), ""),
+            confidence=max(r.confidence for r in ok),
+            status=STATUS_OK,
+        ), False
+    return QuantityResult(
+        confidence=min(r.confidence for r in ok),
+        status=STATUS_NEEDS_REVIEW,
+        failure_reason=f"跨帧数量不一致：{sorted(str(x) for x in values)}",
+    ), True
+
+
+def associate(
+    frames: list[FrameCells],
+    max_offset: int = _DEFAULT_MAX_OFFSET,
+    min_votes: int = _DEFAULT_MIN_VOTES,
+) -> tuple[list[LinkedStack], list[int | None]]:
+    """把多帧观察关联成去重后的堆叠格列表。
+
+    frames[0] 作为参考帧，其余帧各自估计相对它的行偏移；偏移证据不足的帧
+    被跳过（其观察不进入快照），并返回 None 供调用方标记完整性。
+
+    Returns:
+        (堆叠格列表, 每帧相对参考帧的偏移列表)；参考帧偏移为 0。
+    """
+    if not frames:
+        return [], []
+
+    reference = frames[0]
+    offsets: list[int | None] = [0]
+    for frame in frames[1:]:
+        offsets.append(
+            estimate_row_offset(reference, frame, max_offset, min_votes)
+        )
+
+    # 用参考帧坐标系汇总：键为 (row, col)，值为该格各帧观察。
+    grouped: dict[tuple[int, int], list[tuple[str, CellObservation]]] = defaultdict(list)
+    for cell in reference.cells:
+        grouped[(cell.row, cell.col)].append((reference.frame_id, cell))
+    for frame, offset in zip(frames[1:], offsets[1:]):
+        if offset is None:
+            continue
+        for cell in frame.cells:
+            grouped[(cell.row + offset, cell.col)].append((frame.frame_id, cell))
+
+    stacks: list[LinkedStack] = []
+    for (row, col), members in sorted(grouped.items()):
+        identities = [cell.identity for _, cell in members]
+        quantities = [cell.quantity for _, cell in members]
+        identity, id_conflict = _merge_identity(identities)
+        quantity, qty_conflict = _merge_quantity(quantities)
+
+        reasons: list[str] = []
+        if id_conflict:
+            reasons.append(identity.failure_reason)
+        if qty_conflict:
+            reasons.append(quantity.failure_reason)
+        # 单帧观察没有跨帧证据；多帧观察的置信度取字段置信度的最小值。
+        all_conf = [r.confidence for r in identities + quantities]
+        link_confidence = 0.0 if len(members) == 1 else round(min(all_conf), 4)
+        link_status = (
+            STATUS_NEEDS_REVIEW if (id_conflict or qty_conflict) else STATUS_OK
+        )
+
+        source_frames = []
+        for frame_id, _ in members:
+            if frame_id not in source_frames:
+                source_frames.append(frame_id)
+
+        stacks.append(
+            LinkedStack(
+                stack_id=f"stack-r{row:03d}-c{col:03d}",
+                row=row,
+                col=col,
+                identity=identity,
+                quantity=quantity,
+                source_frames=source_frames,
+                observation_ids=[
+                    cell.observation_id for _, cell in members if cell.observation_id
+                ],
+                link_status=link_status,
+                link_confidence=link_confidence,
+                failure_reason="；".join(reasons),
+            )
+        )
+    return stacks, offsets
