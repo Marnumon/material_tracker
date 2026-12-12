@@ -2,7 +2,7 @@
 
 
 def test_modules_importable() -> None:
-    from modules import capture, ocr_engine, comparator, storage  # noqa: F401
+    from modules import capture, comparator, storage  # noqa: F401
 
 
 def test_main_importable() -> None:

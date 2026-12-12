@@ -20,7 +20,6 @@ import argparse
 import os
 import sys
 import threading
-from typing import Any
 
 import analyze as analyze_cli
 import main as capture_cli

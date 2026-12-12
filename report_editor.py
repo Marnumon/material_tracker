@@ -36,7 +36,6 @@ from urllib.parse import urlparse
 import report
 import report_data
 from inventory import corrections, display_names, task
-from modules import storage
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765

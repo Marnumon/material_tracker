@@ -8,7 +8,6 @@
 第三方依赖采用延迟 import，保持骨架阶段“import 不崩溃”的特性。
 """
 
-import ctypes
 import os
 import re
 import threading
@@ -25,16 +24,6 @@ SCREENSHOT_PATH = os.path.join("data", "latest_screenshot.png")
 
 # 手动多截图帧目录
 FRAMES_DIR = os.path.join("data", "frames")
-
-# ---- 以下为“自动滚动截图”遗留常量，保留供 capture_scrolling 使用，
-# ---- 但自动滚动方案已因游戏反作弊拦截模拟输入而废弃，当前不注册热键。
-SCROLL_CENTER_X = 960
-SCROLL_CENTER_Y = 540
-WHEEL_DELTA = 120
-MOUSEEVENTF_WHEEL = 0x0800
-SCROLL_WAIT_SECONDS = 0.6
-SIMILAR_THRESHOLD = 2.0
-MAX_SCROLL_FRAMES = 30
 
 
 class GameCapture:
@@ -118,11 +107,6 @@ class GameCapture:
             except Exception:
                 pass
             self._capture = None
-
-    # ---- 以下方法已废弃（自动滚动方案被反作弊拦截），保留代码不再注册热键 ----
-    def capture_scrolling(self, max_frames: int = MAX_SCROLL_FRAMES) -> list[str]:
-        """【已废弃】自动滚动背包并连续截图。"""
-        raise NotImplementedError("自动滚动方案已废弃，请使用 ManualCaptureSession")
 
 
 class ManualCaptureSession:

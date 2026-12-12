@@ -195,16 +195,3 @@ def compare_snapshots(
         reasons.append(f"数量突变疑似误读：{names}{more}，数值保留待人工复核")
     result.failure_reason = "；".join(reasons)
     return result
-
-
-def compare(before: dict[str, int], after: dict[str, int]) -> dict:
-    """兼容旧接口的字典差值计算：{"details": [...], "total_delta": n}。"""
-    details = []
-    for name in sorted(set(before) | set(after)):
-        b = before.get(name, 0)
-        a = after.get(name, 0)
-        delta = a - b
-        if delta != 0:
-            details.append({"name": name, "before": b, "after": a, "delta": delta})
-    details.sort(key=lambda item: abs(item["delta"]), reverse=True)
-    return {"details": details, "total_delta": sum(d["delta"] for d in details)}

@@ -153,16 +153,6 @@ def test_incomplete_snapshot_not_compared() -> None:
     assert "缺口不能当作 0" in result.failure_reason
 
 
-def test_legacy_compare_dict() -> None:
-    result = comparator.compare({"a": 5, "b": 10}, {"a": 3, "c": 2})
-    assert result["details"] == [
-        {"name": "b", "before": 10, "after": 0, "delta": -10},
-        {"name": "a", "before": 5, "after": 3, "delta": -2},
-        {"name": "c", "before": 0, "after": 2, "delta": 2},
-    ]
-    assert result["total_delta"] == -10
-
-
 def test_storage_round_trip_with_schema(tmp_path) -> None:
     path = str(tmp_path / "snapshot.json")
     snapshot = _snapshot("t1", "before", {"幽影石": (42, 2)})

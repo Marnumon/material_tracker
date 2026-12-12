@@ -252,26 +252,6 @@ def _dominant_period(profile: np.ndarray) -> tuple[int, float]:
     return _deharmonic(best, acf, lo)
 
 
-def _best_phase(profile: np.ndarray, period: int) -> int:
-    """用相位投票的中位数选相位。
-
-    求和会被单条超强边界线（如窗口 padding 造成的人造边）主导，
-    改用中位数：它只反映大多数网格线共有的相位，对个别离群峰鲁棒。
-    """
-    n = len(profile)
-    best_phase = 0
-    best_value = -np.inf
-    for phase in range(period):
-        idx = np.arange(phase, n, period)
-        if idx.size < 3:
-            continue
-        value = float(np.median(profile[idx]))
-        if value > best_value:
-            best_value = value
-            best_phase = phase
-    return best_phase
-
-
 def _phase_from_valley(
     brightness: np.ndarray, period: int, tol: float = 2.0
 ) -> int:
@@ -330,34 +310,6 @@ def _lines_from_profiles(
     period, score = _dominant_period(smoothed_edges)
     phase = _phase_from_valley(brightness_profile, period)
     return list(range(phase, len(edge_profile), period)), period, score
-
-
-def _snap_lines(profile: np.ndarray, lines: list[int], period: int) -> list[int]:
-    """把每条网格线吸附到邻域内的真实边缘峰。
-
-    相位只决定线的粗略位置；吸附让线落在真实卡片边界上，
-    从而与图像起点无关，平移/缩放后线仍对应同样的物理边界。
-    """
-    window = max(2, period // 8)
-    snapped: list[int] = []
-    for line in lines:
-        lo = max(1, line - window)
-        hi = min(len(profile) - 1, line + window + 1)
-        if lo >= hi:
-            snapped.append(line)
-            continue
-        segment = profile[lo:hi]
-        snapped.append(lo + int(np.argmax(segment)))
-    return sorted(set(snapped))
-
-
-def _lines_from_profile(profile: np.ndarray) -> tuple[list[int], int, float]:
-    smoothed = _smooth(profile, len(profile))
-    period, score = _dominant_period(smoothed)
-    phase = _best_phase(smoothed, period)
-    lines = list(range(phase, len(profile), period))
-    lines = _snap_lines(smoothed, lines, period)
-    return lines, period, score
 
 
 def detect_grid_lines(image: np.ndarray) -> GridInfo:
