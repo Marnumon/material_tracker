@@ -26,7 +26,7 @@ from recognition.card_detector import (
     detect_grid_lines,
 )
 from recognition.identity import IdentityRecognizer
-from recognition.quantity import QuantityRecognizer
+from recognition.quantity import QuantityRecognizer, cursor_occludes_quantity_band
 
 
 @dataclass
@@ -61,17 +61,25 @@ def frame_from_image(
     for card in cards:
         x1, y1, x2, y2 = card.bbox
         crop = image[y1:y2, x1:x2]
+        identity_result = identity.recognize(crop)
+        quantity_result = quantity.recognize(crop)
+        cursor_occluded = cursor_occludes_quantity_band(crop)
+        occlusion_reasons: list[str] = []
+        if card.truncated:
+            occlusion_reasons.append(card.failure_reason)
+        if cursor_occluded:
+            occlusion_reasons.append("鼠标指针遮挡数量条，读数可能不完整")
         cells.append(
             CellObservation(
                 row=card.row,
                 col=card.col,
-                identity=identity.recognize(crop),
-                quantity=quantity.recognize(crop),
+                identity=identity_result,
+                quantity=quantity_result,
                 observation_id=f"{Path(path).stem}-r{card.row}c{card.col}",
                 screenshot_path=path,
                 status=STATUS_OK,
-                truncated=card.truncated,
-                truncation_reason=card.failure_reason if card.truncated else "",
+                truncated=card.truncated or cursor_occluded,
+                truncation_reason="；".join(occlusion_reasons),
             )
         )
     return FrameCells(frame_id=Path(path).stem, cells=cells)

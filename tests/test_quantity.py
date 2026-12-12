@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from models.schema import STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_OK
-from recognition.quantity import QuantityRecognizer
+from recognition.quantity import QuantityRecognizer, cursor_occludes_quantity_band
 
 
 def _draw_char(char: str) -> np.ndarray:
@@ -69,6 +69,19 @@ def test_border_artifacts_are_not_counted_as_digits():
     assert result.status == STATUS_OK
     assert result.quantity == 1258
     assert result.raw_text == "x1258"
+
+
+def test_cursor_occlusion_is_detected_by_bright_blob():
+    """灰色数字不算遮挡，纯白鼠标指针覆盖数量条才算。"""
+    card = np.full((110, 160, 3), 210, dtype=np.uint8)
+    card[66:, :] = 35
+    cv2.rectangle(card, (20, 75), (60, 100), (238, 238, 238), -1)
+
+    assert not cursor_occludes_quantity_band(card)
+
+    cv2.rectangle(card, (70, 70), (95, 100), (255, 255, 255), -1)
+
+    assert cursor_occludes_quantity_band(card)
 
 
 def test_empty_card_fails_with_reason():

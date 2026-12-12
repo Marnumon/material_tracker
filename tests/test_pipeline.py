@@ -109,3 +109,29 @@ def test_frame_from_image_keeps_truncated_flag(monkeypatch) -> None:
     assert len(frame.cells) == 1
     assert frame.cells[0].truncated is True
     assert "残缺" in frame.cells[0].truncation_reason
+
+
+def test_frame_from_image_marks_cursor_occluded_card(monkeypatch) -> None:
+    """鼠标遮挡也要进入不可靠观察标记，才能被完整帧证据取代。"""
+
+    class _Identity:
+        def recognize(self, crop):
+            return IdentityResult(material_id="彩玉花", status=STATUS_OK, confidence=0.9)
+
+    class _Quantity:
+        def recognize(self, crop):
+            return QuantityResult(quantity=41, status=STATUS_OK, confidence=0.6)
+
+    card = CardCandidate((0, 0, 80, 120), 0, 0, 1.0, CARD_OK, True)
+    monkeypatch.setattr(
+        pipeline, "read_image", lambda path: np.zeros((200, 200, 3), dtype=np.uint8)
+    )
+    monkeypatch.setattr(pipeline, "detect_grid_lines", lambda image: None)
+    monkeypatch.setattr(pipeline, "detect_backpack_region", lambda image: None)
+    monkeypatch.setattr(pipeline, "detect_cards", lambda image, grid, region: [card])
+    monkeypatch.setattr(pipeline, "cursor_occludes_quantity_band", lambda crop: True)
+
+    frame = pipeline.frame_from_image("fake.png", _Identity(), _Quantity())
+
+    assert frame.cells[0].truncated is True
+    assert "鼠标" in frame.cells[0].truncation_reason

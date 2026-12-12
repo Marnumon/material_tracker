@@ -50,6 +50,10 @@ _GLYPH_OK = 0.30
 _GLYPH_REVIEW = 0.20
 # 任一数字字形低于该分数时，可能是边缘残片，整条数量标为待复核。
 _GLYPH_WEAK = 0.35
+# 鼠标指针是纯白高亮块（255），真实数字字形最高约 238。
+# 用高亮阈值 + 连通域面积识别数量条上的指针遮挡，避免把灰色数字误判成遮挡。
+_CURSOR_BRIGHT = 245
+_CURSOR_MIN_AREA_RATIO = 0.01
 # 常见 Windows 字体路径；按优先级选择第一个存在的。
 _FONT_CANDIDATES = (
     "C:/Windows/Fonts/verdana.ttf",
@@ -103,6 +107,27 @@ def _quantity_band(card_image: np.ndarray) -> np.ndarray:
         return np.empty((0, 0, 3), dtype=np.uint8)
     top = int(card_image.shape[0] * _BAND_BOTTOM_RATIO)
     return card_image[top:, :]
+
+
+def cursor_occludes_quantity_band(card_image: np.ndarray) -> bool:
+    """判断数量条是否被鼠标指针遮挡。
+
+    不依赖截图绝对坐标：只看卡片底部数量条里的纯白高亮连通域。
+    数字字形是灰色（本字体实测峰值约 238），指针箭头才是接近 255 的
+    高亮块；因此该检测不会把正常数字误判成遮挡。
+    """
+    band = _quantity_band(card_image)
+    if band.size == 0:
+        return False
+    gray = band if band.ndim == 2 else cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+    bright = (gray > _CURSOR_BRIGHT).astype(np.uint8)
+    if not bright.any():
+        return False
+    count, _, stats, _ = cv2.connectedComponentsWithStats(bright, 8)
+    min_area = gray.size * _CURSOR_MIN_AREA_RATIO
+    return any(
+        stats[index, cv2.CC_STAT_AREA] >= min_area for index in range(1, count)
+    )
 
 
 def _segment_glyphs(band: np.ndarray) -> list[tuple[int, int, int, int, np.ndarray]]:
