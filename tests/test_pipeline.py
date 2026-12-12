@@ -55,6 +55,7 @@ def test_unmatched_when_missing_side_untrustworthy() -> None:
     assert [(u.material_id, u.present_in, u.quantity) for u in result.unmatched] == [
         ("雪菇", "before", 27403)
     ]
+    assert result.unmatched[0].severity == "high"
     assert all(d.material_id != "雪菇" for d in result.decreased)
     assert [d.delta for d in result.increased] == [30]
     assert "未当作 0" in result.failure_reason
@@ -72,6 +73,18 @@ def test_unmatched_when_before_side_untrustworthy() -> None:
     ]
     assert result.increased == []
     assert result.completeness == "needs_review"
+    assert result.unmatched[0].severity == "medium"
+
+
+def test_unmatched_severity_thresholds() -> None:
+    """分级是通用规则：数量极小小；否则 AFTER 消失为高、仅 AFTER 为中。"""
+    from modules.comparator import _severity
+
+    assert _severity("before", 69574) == "high"
+    assert _severity("before", 42) == "low"
+    assert _severity("after", 41422) == "medium"
+    assert _severity("after", 99) == "low"
+    assert _severity("before", 100) == "high"
 
 
 def test_real_zero_kept_when_missing_side_complete() -> None:

@@ -117,9 +117,13 @@ def _print_comparison(result: ComparisonResult) -> None:
             )
         if len(items) > 20:
             print(f"  [{label}] 其余 {len(items) - 20} 项见结果文件")
+    severity_label = {"high": "高", "medium": "中", "low": "低"}
     for item in result.unmatched[:20]:
         side = "BEFORE" if item.present_in == "before" else "AFTER"
-        print(f"  [无法比较] {item.material_id}: 仅 {side} 有 {item.quantity}")
+        label = severity_label.get(item.severity, item.severity)
+        print(
+            f"  [无法比较/{label}] {item.material_id}: 仅 {side} 有 {item.quantity}"
+        )
     if len(result.unmatched) > 20:
         print(f"  [无法比较] 其余 {len(result.unmatched) - 20} 项见结果文件")
     if result.failure_reason:

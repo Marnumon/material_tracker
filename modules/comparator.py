@@ -12,6 +12,9 @@ from models.schema import (
     ComparisonResult,
     Difference,
     InventorySnapshot,
+    SEVERITY_HIGH,
+    SEVERITY_LOW,
+    SEVERITY_MEDIUM,
     STATUS_NEEDS_REVIEW,
     STATUS_OK,
     UnmatchedMaterial,
@@ -19,6 +22,20 @@ from models.schema import (
 
 # 快照完整性取值（InventorySnapshot.completeness 用字符串，不用 STATUS_*）。
 _COMPLETE = "complete"
+# 数量低于该值的无法比较项影响可忽略，标低醒目级别。
+_LOW_QUANTITY_MAX = 100
+
+
+def _severity(present_in: str, quantity: int) -> str:
+    """按通用规则给无法比较项分级，不绑定任何具体材料名。
+
+    - 数量极小：low（误判影响可忽略）。
+    - 仅 BEFORE 有（AFTER 消失）：high（最易被误读为材料丢失，后果最重）。
+    - 仅 AFTER 有：medium（BEFORE 漏读，数值通常连续，风险次之一）。
+    """
+    if quantity < _LOW_QUANTITY_MAX:
+        return SEVERITY_LOW
+    return SEVERITY_HIGH if present_in == "before" else SEVERITY_MEDIUM
 
 
 def _quantity_map(snapshot: InventorySnapshot) -> dict[str, int]:
@@ -71,6 +88,7 @@ def compare_snapshots(
                         present_in="before",
                         quantity=before_map[material_id],
                         reason=f"AFTER 快照 {after.completeness}，材料缺失可能是识别退化，未当作 0",
+                        severity=_severity("before", before_map[material_id]),
                     )
                 )
                 continue
@@ -83,6 +101,7 @@ def compare_snapshots(
                         present_in="after",
                         quantity=after_map[material_id],
                         reason=f"BEFORE 快照 {before.completeness}，材料缺失可能是识别退化，未当作 0",
+                        severity=_severity("after", after_map[material_id]),
                     )
                 )
                 continue

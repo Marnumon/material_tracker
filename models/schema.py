@@ -23,6 +23,13 @@ STATUS_NEEDS_REVIEW = "needs_review"
 # 模板库已覆盖全部采集物；匹配不上模板的是非采集物，不进入统计、不算失败。
 STATUS_NOT_MATERIAL = "not_material"
 
+# 无法比较材料的醒目级别：供展示层决定标注强度。
+# high=大数量且在 AFTER 消失（最易被误读为材料丢失）；medium=仅 AFTER 出现；
+# low=数量极小，误判影响可忽略。
+SEVERITY_HIGH = "high"
+SEVERITY_MEDIUM = "medium"
+SEVERITY_LOW = "low"
+
 
 @dataclass
 class IdentityResult:
@@ -132,6 +139,7 @@ class UnmatchedMaterial:
     present_in: str  # before / after
     quantity: int
     reason: str
+    severity: str = SEVERITY_LOW
 
 
 @dataclass
