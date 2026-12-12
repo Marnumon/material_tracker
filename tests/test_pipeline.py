@@ -44,6 +44,50 @@ def test_compare_snapshots_separates_direction() -> None:
     assert max(result.net, key=lambda d: abs(d.delta)).material_id in {"蜂窝", "睡铃"}
 
 
+def test_unmatched_when_missing_side_untrustworthy() -> None:
+    """缺失侧含待复核项时，单边材料不能当 0，须列为无法比较。"""
+    before = _snapshot("t1", "before", {"蜂窝": (100, 1), "雪菇": (27403, 1)})
+    after = _snapshot("t1", "after", {"蜂窝": (130, 1)}, completeness="needs_review")
+
+    result = comparator.compare_snapshots(before, after)
+
+    assert result.completeness == "needs_review"
+    assert [(u.material_id, u.present_in, u.quantity) for u in result.unmatched] == [
+        ("雪菇", "before", 27403)
+    ]
+    assert all(d.material_id != "雪菇" for d in result.decreased)
+    assert [d.delta for d in result.increased] == [30]
+    assert "未当作 0" in result.failure_reason
+
+
+def test_unmatched_when_before_side_untrustworthy() -> None:
+    """BEFORE 不可信时，只在 AFTER 出现的材料也不能当成凭空新增。"""
+    before = _snapshot("t1", "before", {"蜂窝": (100, 1)}, completeness="needs_review")
+    after = _snapshot("t1", "after", {"蜂窝": (100, 1), "幽幽草": (41422, 1)})
+
+    result = comparator.compare_snapshots(before, after)
+
+    assert [(u.material_id, u.present_in) for u in result.unmatched] == [
+        ("幽幽草", "after")
+    ]
+    assert result.increased == []
+    assert result.completeness == "needs_review"
+
+
+def test_real_zero_kept_when_missing_side_complete() -> None:
+    """缺失侧快照可信时，材料归零是真实变化，仍按 0 计差。"""
+    before = _snapshot("t1", "before", {"短木莲": (856, 1)})
+    after = _snapshot("t1", "after", {})
+
+    result = comparator.compare_snapshots(before, after)
+
+    assert result.unmatched == []
+    assert [(d.material_id, d.before, d.after, d.delta) for d in result.decreased] == [
+        ("短木莲", 856, 0, -856)
+    ]
+    assert result.completeness == "complete"
+
+
 def test_incomplete_snapshot_not_compared() -> None:
     before = _snapshot("t1", "before", {"蜂窝": (100, 1)}, completeness="incomplete")
     after = _snapshot("t1", "after", {"蜂窝": (130, 1)})

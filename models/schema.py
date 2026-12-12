@@ -121,6 +121,20 @@ class Difference:
 
 
 @dataclass
+class UnmatchedMaterial:
+    """只在一轮快照中出现的材料，无法可靠比较。
+
+    缺失侧快照若含待复核/不完整格子，材料的「消失」可能是识别退化而非真实
+    归零，此时不能把缺失当成 0。保留两侧已知信息供人工复核。
+    """
+
+    material_id: str
+    present_in: str  # before / after
+    quantity: int
+    reason: str
+
+
+@dataclass
 class ComparisonResult:
     """前后库存比较结果，增加、减少、净变化分开呈现。"""
 
@@ -128,6 +142,7 @@ class ComparisonResult:
     increased: list[Difference] = field(default_factory=list)
     decreased: list[Difference] = field(default_factory=list)
     net: list[Difference] = field(default_factory=list)
+    unmatched: list[UnmatchedMaterial] = field(default_factory=list)
     completeness: str = "complete"  # complete / incomplete / needs_review
     failure_reason: str = ""
 

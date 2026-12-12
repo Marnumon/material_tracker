@@ -14,7 +14,11 @@ from models.schema import (
     InventorySnapshot,
     STATUS_NEEDS_REVIEW,
     STATUS_OK,
+    UnmatchedMaterial,
 )
+
+# 快照完整性取值（InventorySnapshot.completeness 用字符串，不用 STATUS_*）。
+_COMPLETE = "complete"
 
 
 def _quantity_map(snapshot: InventorySnapshot) -> dict[str, int]:
@@ -48,39 +52,80 @@ def compare_snapshots(
 
     before_map = _quantity_map(before)
     after_map = _quantity_map(after)
-    review = (
-        before.completeness == "needs_review"
-        or after.completeness == "needs_review"
-    )
-    status = STATUS_NEEDS_REVIEW if review else STATUS_OK
+    # 单边缺失的材料是否真归零，取决于「缺失那一侧」的快照是否可信。
+    # 若缺失侧含待复核格，材料消失可能是识别退化（如亮/雪背景下图标擦边被
+    # 判成非采集物），把缺失当 0 会伪造出巨额减少。此时列入 unmatched 让人
+    # 工复核，不计入增减；缺失侧是 complete 时才按真实 0 处理。
+    before_trustworthy = before.completeness == _COMPLETE
+    after_trustworthy = after.completeness == _COMPLETE
 
     for material_id in sorted(set(before_map) | set(after_map)):
-        b = before_map.get(material_id, 0)
-        a = after_map.get(material_id, 0)
+        in_before = material_id in before_map
+        in_after = material_id in after_map
+
+        if in_before and not in_after:
+            if not after_trustworthy:
+                result.unmatched.append(
+                    UnmatchedMaterial(
+                        material_id=material_id,
+                        present_in="before",
+                        quantity=before_map[material_id],
+                        reason=f"AFTER 快照 {after.completeness}，材料缺失可能是识别退化，未当作 0",
+                    )
+                )
+                continue
+            b, a = before_map[material_id], 0
+        elif in_after and not in_before:
+            if not before_trustworthy:
+                result.unmatched.append(
+                    UnmatchedMaterial(
+                        material_id=material_id,
+                        present_in="after",
+                        quantity=after_map[material_id],
+                        reason=f"BEFORE 快照 {before.completeness}，材料缺失可能是识别退化，未当作 0",
+                    )
+                )
+                continue
+            b, a = 0, after_map[material_id]
+        else:
+            b, a = before_map[material_id], after_map[material_id]
+
         delta = a - b
         if delta == 0:
             continue
-        diff = Difference(
-            material_id=material_id,
-            before=b,
-            after=a,
-            delta=delta,
-            status=status,
+        result.net.append(
+            Difference(material_id=material_id, before=b, after=a, delta=delta)
         )
-        result.net.append(diff)
         if delta > 0:
-            result.increased.append(diff)
+            result.increased.append(result.net[-1])
         else:
-            result.decreased.append(diff)
+            result.decreased.append(result.net[-1])
 
     # 三个列表都按绝对幅度降序，方便阅读且结果确定。
     by_magnitude = lambda d: (-abs(d.delta), d.material_id)
     result.net.sort(key=by_magnitude)
     result.increased.sort(key=by_magnitude)
     result.decreased.sort(key=by_magnitude)
+
+    # 待复核来自两处：快照本身含待复核项，或出现无法可靠比较的单边材料。
+    review = (
+        before.completeness == "needs_review"
+        or after.completeness == "needs_review"
+        or bool(result.unmatched)
+    )
+    status = STATUS_NEEDS_REVIEW if review else STATUS_OK
+    for diff in result.net:
+        diff.status = status
     result.completeness = "needs_review" if review else "complete"
-    if review:
-        result.failure_reason = "快照含待复核项，差值需人工复核"
+    reasons: list[str] = []
+    if before.completeness == "needs_review" or after.completeness == "needs_review":
+        reasons.append("快照含待复核项，差值需人工复核")
+    if result.unmatched:
+        reasons.append(
+            f"{len(result.unmatched)} 种材料仅存于单轮且该轮快照不可信，"
+            "未当作 0，列为无法比较"
+        )
+    result.failure_reason = "；".join(reasons)
     return result
 
 
