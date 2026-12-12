@@ -206,13 +206,22 @@ class ManualCaptureSession:
 def start_manual_capture_hotkey(
     session: Optional[ManualCaptureSession] = None,
     directory: str = FRAMES_DIR,
+    on_finish: Optional[Callable[[ManualCaptureSession], None]] = None,
+    restart_on_finish: bool = True,
 ) -> tuple[Any, ManualCaptureSession]:
     """注册手动多截图热键。
 
     - Ctrl+Alt+S：截一张
-    - Ctrl+Alt+Enter：结束本次会话，打印总数，并继续递增编号
+    - Ctrl+Alt+Enter：结束本次会话，打印总数，调用 on_finish 回调；
+      默认继续递增编号开启新一轮（restart_on_finish=True）。
 
     不会删除任何已有截图。BEFORE / AFTER 应通过不同的 directory 分别采集。
+
+    Args:
+        session: 可选的会话对象，便于注入假采集器做测试。
+        directory: 本轮截图保存目录。
+        on_finish: 结束本轮时回调（如写 manifest），在会话 finish 后调用。
+        restart_on_finish: 结束后是否立即开启新一轮；分轮 CLI 应设为 False。
 
     Returns:
         (listener, session) 元组，调用方退出时需执行 listener.stop()。
@@ -230,8 +239,11 @@ def start_manual_capture_hotkey(
     def _on_finish() -> None:
         paths = session.finish()
         print(f"[manual] 本次共截取 {len(paths)} 张，保存在 {directory}/")
-        session.start(directory)
-        print("[manual] 已开启新一轮（编号继续递增，不删除旧帧），可继续 Ctrl+Alt+S 截图")
+        if on_finish is not None:
+            on_finish(session)
+        if restart_on_finish:
+            session.start(directory)
+            print("[manual] 已开启新一轮（编号继续递增，不删除旧帧），可继续 Ctrl+Alt+S 截图")
 
     hotkeys = {
         "<ctrl>+<alt>+s": _on_screenshot,

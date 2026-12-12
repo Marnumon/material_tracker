@@ -63,6 +63,11 @@ def load_result(path: str) -> Dict[str, Any]:
     return _read_json(path)
 
 
+def load_json(path: str) -> Dict[str, Any]:
+    """通用 JSON 读取（用于 manifest 等非快照文件）；失败返回空 dict。"""
+    return _read_json(path)
+
+
 def save_raw(payload: Dict[str, Any], path: str) -> bool:
     """保存已经封装好的字典，不重复加 envelope（用于测试与迁移）。"""
     return _write_json(payload, path)

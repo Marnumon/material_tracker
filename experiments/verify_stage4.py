@@ -1,12 +1,14 @@
 # 阶段 4 验证脚本（非业务链路）：从项目根目录运行
-#   python experiments/verify_stage4.py
-# 作用：在两张真实截图上跑完整链路
+#   python experiments/verify_stage4.py                          # 默认 data/frames 两帧
+#   python experiments/verify_stage4.py --frames-dir data/tasks/<id>/before
+# 作用：在真实截图上跑完整链路
 #   卡片检测 -> 身份识别 -> 数量识别 -> 跨帧关联 -> 库存快照 -> 存储往返。
 # 真实帧无人工标注，只能证明：偏移由数据得出、重叠格不重复计数、
 # 失败状态保留、JSON 往返一致；不能证明绝对准确率。
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -16,6 +18,7 @@ import cv2
 import numpy as np
 
 from inventory import CellObservation, FrameCells, associate, build_snapshot
+from inventory import manifest as round_manifest
 from models.schema import STATUS_OK
 from modules import storage
 from recognition.card_detector import (
@@ -27,7 +30,28 @@ from recognition.card_detector import (
 from recognition.identity import IdentityRecognizer
 from recognition.quantity import QuantityRecognizer
 
-FRAMES = ("data/frames/frame_001.png", "data/frames/frame_002.png")
+DEFAULT_FRAMES = ("data/frames/frame_001.png", "data/frames/frame_002.png")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="阶段4 全链路验证")
+    parser.add_argument(
+        "--frames-dir",
+        default=None,
+        help="轮次目录（如 data/tasks/<id>/before）；不传则用默认两帧",
+    )
+    parser.add_argument(
+        "--task-id",
+        default=None,
+        help="写入快照的任务 ID（默认 verify-stage4）",
+    )
+    parser.add_argument(
+        "--phase",
+        default="before",
+        choices=["before", "after"],
+        help="快照阶段标记",
+    )
+    return parser.parse_args()
 
 
 def read_image(path: str) -> np.ndarray:
@@ -62,15 +86,25 @@ def frame_from_image(
 
 
 def main() -> None:
+    args = parse_args()
+    if args.frames_dir:
+        frame_paths = round_manifest.scan_frames(args.frames_dir)
+        if not frame_paths:
+            print(f"[verify] 目录无截图：{args.frames_dir}")
+            return
+    else:
+        frame_paths = list(DEFAULT_FRAMES)
+
     identity = IdentityRecognizer("templates")
     quantity = QuantityRecognizer()
-    frames = [frame_from_image(path, identity, quantity) for path in FRAMES]
+    frames = [frame_from_image(path, identity, quantity) for path in frame_paths]
     for frame in frames:
         print(f"=== {frame.frame_id}: {len(frame.cells)} 张有效卡片")
 
     stacks, offsets = associate(frames)
+    raw_count = sum(len(f.cells) for f in frames)
     print(f"=== 帧间行偏移（相对 {frames[0].frame_id}）：{offsets}")
-    print(f"=== 关联后堆叠格：{len(stacks)}（两帧原始观察 {sum(len(f.cells) for f in frames)}）")
+    print(f"=== 关联后堆叠格：{len(stacks)}（原始观察 {raw_count}）")
 
     # 统计重叠格：有多个来源帧的堆叠格就是跨帧去重的结果。
     overlap = [s for s in stacks if len(s.source_frames) > 1]
@@ -81,21 +115,24 @@ def main() -> None:
             f"来源={stack.source_frames} 关联={stack.link_status}"
         )
 
-    snapshot = build_snapshot("verify-stage4", "before", stacks)
+    snapshot = build_snapshot(
+        args.task_id or "verify-stage4", args.phase, stacks,
+        unresolved_frame_count=sum(1 for o in offsets if o is None),
+    )
     print(f"=== 快照完整性：{snapshot.completeness}")
     print(f"=== 材料种类：{len(snapshot.materials)}，堆叠格总数：{sum(m.stack_count for m in snapshot.materials.values())}")
     if snapshot.failure_reason:
         print(f"=== 未解析项：{snapshot.failure_reason}")
 
-    # 校验：数据驱动的偏移应与 verify_stage3 观察到的一致（不写死，仅打印核对）。
-    assert offsets[1] is not None, "两帧应有可关联证据"
-    assert len(overlap) > 0, "应存在跨帧重叠格"
-    # 重叠格数量不应超过参考帧观察数（去重生效）。
-    assert len(stacks) < sum(len(f.cells) for f in frames), "跨帧关联应减少格数"
+    # 校验：两帧以上时应有数据驱动的偏移与重叠格；单帧只做识别链路校验。
+    if len(frames) > 1:
+        assert offsets[1] is not None, "两帧应有可关联证据"
+        assert len(overlap) > 0, "应存在跨帧重叠格"
+        assert len(stacks) < raw_count, "跨帧关联应减少格数"
 
     out = Path("data/debug")
     out.mkdir(exist_ok=True)
-    path = str(out / "stage4_snapshot.json")
+    path = str(out / f"stage4_snapshot_{args.task_id or 'verify-stage4'}_{args.phase}.json")
     assert storage.save_snapshot(snapshot, path)
     loaded = storage.load_snapshot(path)
     assert storage.check_schema(loaded)
