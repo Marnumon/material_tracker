@@ -26,6 +26,50 @@ def test_parse_args_rejects_unknown_phase() -> None:
         main.parse_args(["--phase", "middle"])
 
 
+def test_finalize_writes_before_marking_finished() -> None:
+    """清单必须先落盘再标记结束，否则主循环会提前退出导致清单丢失。"""
+    state: dict = {"finished": False}
+    seen: list[bool] = []
+
+    def writer():
+        # writer 执行期间结束标记仍必须是 False
+        seen.append(state["finished"])
+        return "manifest.json"
+
+    result = main.finalize_once(state, writer)
+
+    assert result == "manifest.json"
+    assert seen == [False]
+    assert state["finished"] is True
+
+
+def test_finalize_marks_finished_even_if_writer_raises() -> None:
+    """写文件抛错时也要解除主循环，避免进程卡死。"""
+    state: dict = {"finished": False}
+
+    def writer():
+        raise OSError("disk full")
+
+    with pytest.raises(OSError):
+        main.finalize_once(state, writer)
+
+    assert state["finished"] is True
+
+
+def test_finalize_is_idempotent() -> None:
+    """Ctrl+Alt+Enter 与 Ctrl+C 都可能触发，只允许写一次。"""
+    state: dict = {"finished": False}
+    calls: list[int] = []
+
+    def writer():
+        calls.append(1)
+
+    main.finalize_once(state, writer)
+    main.finalize_once(state, writer)
+
+    assert calls == [1]
+
+
 def test_prepare_round_creates_phase_directory(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path / "tasks"))
     monkeypatch.setattr(task, "CURRENT_TASK_PATH", str(tmp_path / "tasks" / "current.json"))

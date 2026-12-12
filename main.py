@@ -21,6 +21,7 @@ import os
 import sys
 import time
 from datetime import datetime
+from typing import Any, Callable
 
 from inventory import manifest, task
 from modules import capture
@@ -55,6 +56,22 @@ def prepare_round(
     return resolved, directory
 
 
+def finalize_once(state: dict[str, Any], writer: Callable[[], Any]) -> Any:
+    """写manifest 并保证「先写完、后标记结束」。
+
+    热键回调运行在 pynput 监听线程，主循环靠 state["finished"] 决定是否退出。
+    若先置位再写，主循环可能在文件落盘前退出并停止监听线程，导致清单丢失。
+    这里把置位放到 writer 之后，并用 finally 保证 writer 抛错时也能退出循环，
+    同时用 state["finished"] 保证 Ctrl+Alt+Enter 与 Ctrl+C 只写一次。
+    """
+    if state.get("finished"):
+        return None
+    try:
+        return writer()
+    finally:
+        state["finished"] = True
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
@@ -69,18 +86,18 @@ def main(argv: list[str] | None = None) -> int:
     print("  热键：Ctrl+Alt+S 截图 / Ctrl+Alt+Enter 结束本轮并退出 / Ctrl+C 提前退出")
     print()
 
-    finished = False
+    state: dict[str, Any] = {"finished": False}
 
     def _write_manifest() -> None:
-        nonlocal finished
-        if finished:
-            return
-        finished = True
-        path = manifest.write_manifest(task_id, args.phase, directory)
-        if path:
-            print(f"[main] 本轮清单已写入：{path}")
-        else:
-            print("[main] 清单写入失败，请检查目录权限")
+        def _do_write() -> str | None:
+            path = manifest.write_manifest(task_id, args.phase, directory)
+            if path:
+                print(f"[main] 本轮清单已写入：{path}")
+            else:
+                print("[main] 清单写入失败，请检查目录权限")
+            return path
+
+        finalize_once(state, _do_write)
 
     listener, _session = capture.start_manual_capture_hotkey(
         directory=directory,
@@ -88,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         restart_on_finish=False,
     )
     try:
-        while not finished:
+        while not state["finished"]:
             time.sleep(0.5)
     except KeyboardInterrupt:
         print("\n[main] 提前退出，写入已截帧清单...")
