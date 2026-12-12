@@ -5,7 +5,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from models.schema import STATUS_FAILED, STATUS_OK
+from models.schema import STATUS_FAILED, STATUS_NOT_MATERIAL, STATUS_OK
 from recognition.identity import IdentityRecognizer
 
 
@@ -44,7 +44,8 @@ def test_chinese_filename_is_material_id(tmp_path):
     assert result.failure_reason == ""
 
 
-def test_unknown_icon_does_not_force_guess(tmp_path):
+def test_unknown_icon_is_non_material_not_failure(tmp_path):
+    """模板库即完整采集物清单：匹配不上的是非采集物，不是识别失败。"""
     known = _template("circle")
     cv2.imencode(".png", known)[1].tofile(str(tmp_path / "幽影石.png"))
     recognizer = IdentityRecognizer(templates_dir=str(tmp_path))
@@ -53,9 +54,16 @@ def test_unknown_icon_does_not_force_guess(tmp_path):
     cv2.circle(unknown, (40, 30), 20, (200, 200, 200), -1)
     result = recognizer.recognize(_card_with(unknown))
 
-    assert result.status in (STATUS_FAILED, "needs_review")
+    assert result.status == STATUS_NOT_MATERIAL
     assert result.material_id is None
-    assert result.failure_reason
+    assert "非采集物" in result.failure_reason
+
+
+def test_empty_image_is_still_failed(tmp_path):
+    cv2.imencode(".png", _template("circle"))[1].tofile(str(tmp_path / "幽影石.png"))
+    recognizer = IdentityRecognizer(templates_dir=str(tmp_path))
+    result = recognizer.recognize(np.zeros((0, 0, 3), dtype=np.uint8))
+    assert result.status == STATUS_FAILED
 
 
 def test_ambiguous_templates_are_marked_needs_review(tmp_path):

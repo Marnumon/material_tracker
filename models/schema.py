@@ -15,11 +15,13 @@ from typing import Any, Optional
 
 SCHEMA_VERSION = "0.1.0"
 
-# 通用状态值：pending / ok / failed / needs_review
+# 通用状态值：pending / ok / failed / needs_review / not_material
 STATUS_PENDING = "pending"
 STATUS_OK = "ok"
 STATUS_FAILED = "failed"
 STATUS_NEEDS_REVIEW = "needs_review"
+# 模板库已覆盖全部采集物；匹配不上模板的是非采集物，不进入统计、不算失败。
+STATUS_NOT_MATERIAL = "not_material"
 
 
 @dataclass
@@ -100,7 +102,9 @@ class InventorySnapshot:
     materials: dict[str, MaterialTotal] = field(default_factory=dict)
     completeness: str = "incomplete"  # complete / incomplete / needs_review
     observation_ids: list[str] = field(default_factory=list)
+    ignored_stack_count: int = 0  # 非采集物格数，不参与统计也不影响完整性
     failure_reason: str = ""
+    ignored_count: int = 0  # 已确认的非采集物格数（不进入统计，不影响完整性）
 
 
 @dataclass

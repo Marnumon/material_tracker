@@ -3,6 +3,7 @@
 from models.schema import (
     STATUS_FAILED,
     STATUS_NEEDS_REVIEW,
+    STATUS_NOT_MATERIAL,
     STATUS_OK,
     IdentityResult,
     QuantityResult,
@@ -58,6 +59,20 @@ def test_failed_stack_excluded_from_totals() -> None:
     assert "睡铃" not in snapshot.materials
     assert snapshot.materials["蜂窝"].quantity == 100
     assert "识别失败" in snapshot.failure_reason
+
+
+def test_non_material_stacks_are_ignored_without_blocking() -> None:
+    """非采集物本就不在统计范围，不能把快照标成 incomplete。"""
+    stacks = [
+        _stack("s1", "蜂窝", 100),
+        _stack("s2", None, 0, id_status=STATUS_NOT_MATERIAL, qty_status=STATUS_NOT_MATERIAL),
+    ]
+    snapshot = build_snapshot("t1", "before", stacks)
+
+    assert snapshot.completeness == "complete"
+    assert snapshot.ignored_stack_count == 1
+    assert snapshot.materials["蜂窝"].quantity == 100
+    assert snapshot.failure_reason == ""
 
 
 def test_needs_review_stack_marks_snapshot() -> None:

@@ -4,8 +4,9 @@
 - material_id 直接使用 ``templates/`` 下模板文件的中文文件名（不含扩展名）：
   用户已确认该命名由本人维护，作为稳定材料 id。
 - 身份不由 OCR 文字决定；OCR 只负责数量条文字。这里只做图像匹配。
-- 模板匹配分数与次优差用于区分 ok / needs_review / failed，
-  失败时保留原因，不强行猜测材料。
+- 模板库已覆盖全部采集物：分数低于 ok 阈值的卡片判为 not_material
+  （非采集物，如药瓶），不进入统计、不算识别失败；
+  只有图像为空等真正错误才标 failed。分数够但与次优接近时标 needs_review。
 - 不依赖任何真实截图像素坐标；尺度搜索是模板自身的相对缩放。
 """
 
@@ -21,6 +22,7 @@ import numpy as np
 from models.schema import (
     STATUS_FAILED,
     STATUS_NEEDS_REVIEW,
+    STATUS_NOT_MATERIAL,
     STATUS_OK,
     IdentityResult,
 )
@@ -150,16 +152,19 @@ class IdentityRecognizer:
         second = ranked[1] if len(ranked) > 1 else TemplateMatch("", 0.0, 1.0)
         margin = best.score - second.score
 
-        if best.score < self.score_review:
+        # templates/ 已覆盖全部采集物：匹配不上任何模板说明这张卡是背包里的
+        # 非采集物（药瓶、结晶等），不是识别失败，也不该让库存快照变不完整。
+        if best.score < self.score_ok:
             return IdentityResult(
                 material_id=None,
                 confidence=round(best.score, 4),
-                status=STATUS_FAILED,
+                status=STATUS_NOT_MATERIAL,
                 failure_reason=(
-                    f"模板匹配分 {best.score:.3f} 低于最低阈值 {self.score_review:.2f}"
+                    f"最高模板匹配分 {best.score:.3f} 低于采集物阈值 "
+                    f"{self.score_ok:.2f}，判定为非采集物（不参与统计）"
                 ),
             )
-        if best.score < self.score_ok or margin < self.margin:
+        if margin < self.margin:
             return IdentityResult(
                 material_id=None,
                 confidence=round(best.score, 4),

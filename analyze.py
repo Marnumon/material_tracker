@@ -89,7 +89,8 @@ def _print_round(label: str, result: RoundAnalysis) -> None:
     )
     print(
         f"[{label}] 行偏移 {result.offsets}；快照 {snap.completeness}；"
-        f"{len(snap.materials)} 种材料"
+        f"{len(snap.materials)} 种材料；"
+        f"非采集物 {snap.ignored_stack_count} 格（不参与统计）"
     )
     if snap.failure_reason:
         preview = snap.failure_reason[:200]
