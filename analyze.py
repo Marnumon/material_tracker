@@ -96,6 +96,10 @@ def _print_round(label: str, result: RoundAnalysis) -> None:
         preview = snap.failure_reason[:200]
         suffix = "…" if len(snap.failure_reason) > 200 else ""
         print(f"[{label}] 未解析项：{preview}{suffix}")
+    if snap.resolution_notes:
+        preview = "；".join(snap.resolution_notes[:2])
+        suffix = "…" if len(snap.resolution_notes) > 2 else ""
+        print(f"[{label}] 已消解残缺观察 {len(snap.resolution_notes)} 项：{preview}{suffix}")
 
 
 def _print_comparison(result: ComparisonResult) -> None:

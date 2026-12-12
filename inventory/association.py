@@ -6,7 +6,8 @@
 核心原则：
 - 帧间行偏移必须由数据估计（用两帧里 ok 的字段一致性投票），绝不写死。
 - 同一堆叠格在多帧重复出现时只保留一份，数量不累加。
-- 字段冲突 / 失败保留状态与原因，不猜测、不强行合并。
+- 残缺观察（检测框明显小于同帧基准）不参与投票；有完整帧证据时自动消解，
+  没有完整帧证据时仍保留原状态与原因，不猜测、不强行合并。
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ class CellObservation:
     screenshot_path: str = ""
     status: str = STATUS_OK
     failure_reason: str = ""
+    truncated: bool = False  # 检测框尺寸异常，疑似被 UI 遮挡/截断
+    truncation_reason: str = ""
 
 
 @dataclass
@@ -63,6 +66,7 @@ class LinkedStack:
     link_status: str = STATUS_OK
     link_confidence: float = 0.0
     failure_reason: str = ""
+    resolution_note: str = ""  # 残缺观察被完整帧证据取代的说明
 
 
 def _vote(a: FrameCells, b: FrameCells, offset: int) -> int:
@@ -74,8 +78,10 @@ def _vote(a: FrameCells, b: FrameCells, offset: int) -> int:
     map_a = {(c.row, c.col): c for c in a.cells}
     votes = 0
     for cell in b.cells:
+        if cell.truncated:
+            continue
         counterpart = map_a.get((cell.row + offset, cell.col))
-        if counterpart is None:
+        if counterpart is None or counterpart.truncated:
             continue
         if (
             cell.identity.status == STATUS_OK
@@ -112,9 +118,31 @@ def estimate_row_offset(
     return best_offset
 
 
-def _merge_identity(results: list[IdentityResult]) -> tuple[IdentityResult, bool]:
+def _trusted_ok(results, observations: list[CellObservation]):
+    """取可用于合并的 ok 结果：完整帧优先，没有完整帧时才用残缺帧。
+
+    残缺观察识别出的值可能只是完整值的一部分（例如末尾数字被 UI 箭头挡住）。
+    只要同一格存在未被标记为残缺的 ok 结果，就不让残缺值参与投票或合并。
+    """
+    ok_pairs = [
+        (result, observation)
+        for result, observation in zip(results, observations)
+        if result.status == STATUS_OK
+    ]
+    trusted = [
+        (result, observation)
+        for result, observation in ok_pairs
+        if not observation.truncated
+    ]
+    return trusted if trusted else ok_pairs
+
+
+def _merge_identity(
+    results: list[IdentityResult], observations: list[CellObservation]
+) -> tuple[IdentityResult, bool]:
     """合并同一格的多帧身份。返回（合并结果，是否冲突）。"""
-    ok = [r for r in results if r.status == STATUS_OK]
+    ok_pairs = _trusted_ok(results, observations)
+    ok = [result for result, _ in ok_pairs]
     if not ok:
         # 没有任何成功的识别：保留最优先的状态与原因。
         pick = next((r for r in results if r.status == STATUS_NEEDS_REVIEW), results[0])
@@ -134,9 +162,12 @@ def _merge_identity(results: list[IdentityResult]) -> tuple[IdentityResult, bool
     ), True
 
 
-def _merge_quantity(results: list[QuantityResult]) -> tuple[QuantityResult, bool]:
+def _merge_quantity(
+    results: list[QuantityResult], observations: list[CellObservation]
+) -> tuple[QuantityResult, bool]:
     """合并同一格的多帧数量。返回（合并结果，是否冲突）。"""
-    ok = [r for r in results if r.status == STATUS_OK]
+    ok_pairs = _trusted_ok(results, observations)
+    ok = [result for result, _ in ok_pairs]
     if not ok:
         pick = next((r for r in results if r.status == STATUS_NEEDS_REVIEW), results[0])
         return pick, False
@@ -153,6 +184,36 @@ def _merge_quantity(results: list[QuantityResult]) -> tuple[QuantityResult, bool
         status=STATUS_NEEDS_REVIEW,
         failure_reason=f"跨帧数量不一致：{sorted(str(x) for x in values)}",
     ), True
+
+
+def _resolution_note(members: list[tuple[str, CellObservation]]) -> str:
+    """说明哪些残缺观察被完整帧证据取代。"""
+    if len(members) < 2:
+        return ""
+    has_full_identity = any(
+        not cell.truncated and cell.identity.status == STATUS_OK
+        for _, cell in members
+    )
+    has_full_quantity = any(
+        not cell.truncated and cell.quantity.status == STATUS_OK
+        for _, cell in members
+    )
+    notes: list[str] = []
+    for frame_id, cell in members:
+        if not cell.truncated:
+            continue
+        fields: list[str] = []
+        if has_full_identity and cell.identity.status == STATUS_OK:
+            fields.append("身份")
+        if has_full_quantity and cell.quantity.status == STATUS_OK:
+            fields.append("数量")
+        if not fields:
+            continue
+        reason = cell.truncation_reason or "尺寸异常"
+        notes.append(
+            f"{frame_id} 残缺观察（{reason}）的{'/'.join(fields)}已由完整帧证据取代"
+        )
+    return "；".join(notes)
 
 
 def associate(
@@ -190,19 +251,21 @@ def associate(
 
     stacks: list[LinkedStack] = []
     for (row, col), members in sorted(grouped.items()):
-        identities = [cell.identity for _, cell in members]
-        quantities = [cell.quantity for _, cell in members]
-        identity, id_conflict = _merge_identity(identities)
-        quantity, qty_conflict = _merge_quantity(quantities)
+        cells = [cell for _, cell in members]
+        identities = [cell.identity for cell in cells]
+        quantities = [cell.quantity for cell in cells]
+        identity, id_conflict = _merge_identity(identities, cells)
+        quantity, qty_conflict = _merge_quantity(quantities, cells)
 
         reasons: list[str] = []
         if id_conflict:
             reasons.append(identity.failure_reason)
         if qty_conflict:
             reasons.append(quantity.failure_reason)
-        # 单帧观察没有跨帧证据；多帧观察的置信度取字段置信度的最小值。
-        all_conf = [r.confidence for r in identities + quantities]
-        link_confidence = 0.0 if len(members) == 1 else round(min(all_conf), 4)
+        # 单帧观察没有跨帧证据；多帧观察的置信度取合并后字段的最小值。
+        link_confidence = (
+            0.0 if len(members) == 1 else round(min(identity.confidence, quantity.confidence), 4)
+        )
         link_status = (
             STATUS_NEEDS_REVIEW if (id_conflict or qty_conflict) else STATUS_OK
         )
@@ -226,6 +289,7 @@ def associate(
                 link_status=link_status,
                 link_confidence=link_confidence,
                 failure_reason="；".join(reasons),
+                resolution_note=_resolution_note(members),
             )
         )
     return stacks, offsets

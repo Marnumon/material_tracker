@@ -104,6 +104,8 @@ class InventorySnapshot:
     observation_ids: list[str] = field(default_factory=list)
     ignored_stack_count: int = 0  # 非采集物格数，不参与统计也不影响完整性
     failure_reason: str = ""
+    # 已由完整帧证据自动消解的残缺观察说明；不影响完整性，但需可审计。
+    resolution_notes: list[str] = field(default_factory=list)
     ignored_count: int = 0  # 已确认的非采集物格数（不进入统计，不影响完整性）
 
 

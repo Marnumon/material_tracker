@@ -19,6 +19,7 @@ def _stack(
     id_status: str = STATUS_OK,
     qty_status: str = STATUS_OK,
     link_status: str = STATUS_OK,
+    resolution_note: str = "",
 ) -> LinkedStack:
     return LinkedStack(
         stack_id=sid,
@@ -28,6 +29,7 @@ def _stack(
         quantity=QuantityResult(quantity=qty, status=qty_status, confidence=0.9),
         observation_ids=[sid],
         link_status=link_status,
+        resolution_note=resolution_note,
     )
 
 
@@ -92,3 +94,15 @@ def test_unresolved_frame_marks_incomplete() -> None:
     snapshot = build_snapshot("t1", "before", [_stack("s1", "蜂窝", 100)], unresolved_frame_count=1)
     assert snapshot.completeness == "incomplete"
     assert "无法与其他帧关联" in snapshot.failure_reason
+
+
+def test_resolution_note_is_recorded_without_blocking() -> None:
+    """自动消解说明写入快照，但不把完整快照重新标记为待复核。"""
+    note = "frame_002 残缺观察（疑似遮挡）的数量已由完整帧证据取代"
+    snapshot = build_snapshot(
+        "t1", "before", [_stack("s1", "蜂窝", 100, resolution_note=note)]
+    )
+
+    assert snapshot.completeness == "complete"
+    assert snapshot.failure_reason == ""
+    assert snapshot.resolution_notes == [f"s1 {note}"]

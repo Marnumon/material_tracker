@@ -1,7 +1,19 @@
 """阶段4存储/比较测试：合成数据，验证 schema 封装与差值边界。"""
 
-from models.schema import InventorySnapshot, MaterialTotal, SCHEMA_VERSION
+import numpy as np
+
+from inventory import pipeline
+from models.schema import (
+    STATUS_OK,
+    IdentityResult,
+    InventorySnapshot,
+    MaterialTotal,
+    QuantityResult,
+    SCHEMA_VERSION,
+)
 from modules import comparator, storage
+from recognition.card_detector import CardCandidate
+from recognition.card_detector import STATUS_OK as CARD_OK
 
 
 def _snapshot(task: str, phase: str, data: dict[str, tuple[int, int]], completeness="complete"):
@@ -68,3 +80,32 @@ def test_storage_round_trip_with_schema(tmp_path) -> None:
 
 def test_storage_missing_file_returns_empty(tmp_path) -> None:
     assert storage.load_snapshot(str(tmp_path / "missing.json")) == {}
+
+
+def test_frame_from_image_keeps_truncated_flag(monkeypatch) -> None:
+    """检测层的残缺标记必须传到关联层，否则无法自动消解。"""
+
+    class _Identity:
+        def recognize(self, crop):
+            return IdentityResult(material_id="海神花", status=STATUS_OK, confidence=0.9)
+
+    class _Quantity:
+        def recognize(self, crop):
+            return QuantityResult(quantity=514, status=STATUS_OK, confidence=0.8)
+
+    card = CardCandidate(
+        (0, 0, 80, 120), 0, 0, 1.0, CARD_OK, True,
+        "卡片尺寸明显小于同帧基准，疑似残缺/遮挡", truncated=True,
+    )
+    monkeypatch.setattr(
+        pipeline, "read_image", lambda path: np.zeros((200, 200, 3), dtype=np.uint8)
+    )
+    monkeypatch.setattr(pipeline, "detect_grid_lines", lambda image: None)
+    monkeypatch.setattr(pipeline, "detect_backpack_region", lambda image: None)
+    monkeypatch.setattr(pipeline, "detect_cards", lambda image, grid, region: [card])
+
+    frame = pipeline.frame_from_image("fake.png", _Identity(), _Quantity())
+
+    assert len(frame.cells) == 1
+    assert frame.cells[0].truncated is True
+    assert "残缺" in frame.cells[0].truncation_reason

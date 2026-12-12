@@ -70,6 +70,8 @@ def frame_from_image(
                 observation_id=f"{Path(path).stem}-r{card.row}c{card.col}",
                 screenshot_path=path,
                 status=STATUS_OK,
+                truncated=card.truncated,
+                truncation_reason=card.failure_reason if card.truncated else "",
             )
         )
     return FrameCells(frame_id=Path(path).stem, cells=cells)

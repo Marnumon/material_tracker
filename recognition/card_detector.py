@@ -57,6 +57,10 @@ _COL_PERIOD_RANGE = (0.05, 0.22)  # 列间距占图宽比例
 _ROW_PERIOD_RANGE = (0.08, 0.28)  # 行间距占图高比例
 _GRID_TOL_RATIO = 0.065       # 块中心距网格线多少算「对齐」，按周期比例
 
+# 同一帧内材料卡尺寸一致；被 UI 箭头/悬浮物遮挡时检测框会明显变小。
+# 用同帧完整卡的中位数尺寸作基准，低于该比例视为残缺观察。
+_TRUNCATED_SIZE_RATIO = 0.88
+
 
 @dataclass
 class CardCandidate:
@@ -69,6 +73,7 @@ class CardCandidate:
     status: str
     complete: bool
     failure_reason: str = ""
+    truncated: bool = False  # 尺寸明显小于同帧基准，疑似被遮挡/截断
 
 
 @dataclass
@@ -437,6 +442,55 @@ def _extend_to_quantity_band(
     return (x1, y1, x2, max(y2, last_dark))
 
 
+def flag_truncated_cards(candidates: list[CardCandidate]) -> list[CardCandidate]:
+    """按同帧完整卡尺寸基准，标记疑似被遮挡/截断的检测框。
+
+    不修改识别状态：残缺观察仍然可以识别身份和数量，但跨帧关联会优先
+    采用未被标记的观察。这样既能消解冲突，也不会在没有完整帧证据时
+    凭空改写或丢弃读数。
+    """
+    sizes = [
+        (c.bbox[2] - c.bbox[0], c.bbox[3] - c.bbox[1])
+        for c in candidates
+        if c.complete
+    ]
+    if not sizes:
+        return candidates
+    median_w = float(np.median([size[0] for size in sizes]))
+    median_h = float(np.median([size[1] for size in sizes]))
+    if median_w <= 0 or median_h <= 0:
+        return candidates
+
+    result: list[CardCandidate] = []
+    for card in candidates:
+        width = card.bbox[2] - card.bbox[0]
+        height = card.bbox[3] - card.bbox[1]
+        if card.complete and (
+            width < median_w * _TRUNCATED_SIZE_RATIO
+            or height < median_h * _TRUNCATED_SIZE_RATIO
+        ):
+            reason = "卡片尺寸明显小于同帧基准，疑似残缺/遮挡"
+            result.append(
+                CardCandidate(
+                    bbox=card.bbox,
+                    row=card.row,
+                    col=card.col,
+                    confidence=card.confidence,
+                    status=card.status,
+                    complete=card.complete,
+                    failure_reason=(
+                        f"{reason}；{card.failure_reason}"
+                        if card.failure_reason
+                        else reason
+                    ),
+                    truncated=True,
+                )
+            )
+        else:
+            result.append(card)
+    return result
+
+
 def detect_cards(
     image: np.ndarray,
     grid: GridInfo | None = None,
@@ -509,7 +563,7 @@ def detect_cards(
             )
         else:
             candidates.append(CardCandidate(bbox, row, col, confidence, STATUS_OK, complete))
-    return candidates
+    return flag_truncated_cards(candidates)
 
 
 def _longest_run(indices: list[int]) -> tuple[int, int]:

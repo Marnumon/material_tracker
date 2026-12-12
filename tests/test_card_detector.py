@@ -7,7 +7,13 @@ import cv2
 import numpy as np
 
 from recognition import detect_backpack_region, detect_cards, detect_grid_lines
-from recognition.card_detector import STATUS_EMPTY, STATUS_NEEDS_REVIEW, STATUS_OK
+from recognition.card_detector import (
+    STATUS_EMPTY,
+    STATUS_NEEDS_REVIEW,
+    STATUS_OK,
+    CardCandidate,
+    flag_truncated_cards,
+)
 
 
 def _synthetic_grid(
@@ -338,3 +344,19 @@ def test_grid_is_invariant_to_background_color() -> None:
         assert lines == base_lines, f"背景 {bg} 的列线漂移: {lines} vs {base_lines}"
         assert aligned >= 12, f"背景 {bg} 下对齐的卡片过少: {aligned}"
     assert base_aligned >= 12
+
+
+def test_truncated_card_is_flagged_by_same_frame_baseline() -> None:
+    """同帧多数卡尺寸一致时，明显变窄的卡应标记为残缺观察。"""
+    cards = [
+        CardCandidate((col * 120, 0, col * 120 + 100, 120), 0, col, 1.0, STATUS_OK, True)
+        for col in range(10)
+    ]
+    narrow = CardCandidate((0, 200, 80, 320), 1, 0, 1.0, STATUS_OK, True)
+    cards.append(narrow)
+
+    flagged = flag_truncated_cards(cards)
+
+    assert [c for c in flagged if c.truncated] == [flagged[-1]]
+    assert "残缺" in flagged[-1].failure_reason
+    assert all(not c.truncated for c in flagged[:-1])

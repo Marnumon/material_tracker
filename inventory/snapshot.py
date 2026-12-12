@@ -41,12 +41,15 @@ def build_snapshot(
     materials: dict[str, MaterialTotal] = {}
     observation_ids: list[str] = []
     problems: list[str] = []
+    resolution_notes: list[str] = []
     has_failed = False
     has_review = False
     ignored = 0
 
     for stack in stacks:
         observation_ids.extend(stack.observation_ids)
+        if stack.resolution_note:
+            resolution_notes.append(f"{stack.stack_id} {stack.resolution_note}")
 
         # templates/ 已覆盖全部采集物：非采集物（药瓶等）本就不该统计，
         # 不计入 totals、也不把快照标成 incomplete。
@@ -101,4 +104,5 @@ def build_snapshot(
         observation_ids=observation_ids,
         ignored_stack_count=ignored,
         failure_reason="；".join(problems),
+        resolution_notes=resolution_notes,
     )
