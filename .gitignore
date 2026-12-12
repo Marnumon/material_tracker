@@ -2,3 +2,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .workbuddy/
+
+# 任务截图属于本地采集数据，不进入版本库
+data/tasks/*/before/*.png
+data/tasks/*/after/*.png
+
+# 当前任务指针是本地状态，换任务会变化
+data/tasks/current_task.json
