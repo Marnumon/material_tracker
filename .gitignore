@@ -7,5 +7,6 @@ __pycache__/
 data/tasks/*/before/*.png
 data/tasks/*/after/*.png
 
-# 当前任务指针是本地状态，换任务会变化
+# 当前任务指针与断点续跑状态是本地状态，换任务会变化
 data/tasks/current_task.json
+data/tasks/*/run_state.json
