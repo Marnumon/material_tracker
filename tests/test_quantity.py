@@ -1,0 +1,61 @@
+"""阶段 3 数量识别测试：合成图 + 注入字形模板，不依赖字体文件或真实截图。"""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from models.schema import STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_OK
+from recognition.quantity import QuantityRecognizer
+
+
+def _draw_char(char: str) -> np.ndarray:
+    image = np.zeros((32, 26), dtype=np.uint8)
+    cv2.putText(
+        image, char, (1, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 255, 2, cv2.LINE_AA
+    )
+    ys, xs = np.where(image > 60)
+    if len(xs) == 0:
+        raise AssertionError(f"字形 {char} 渲染为空")
+    return image[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+
+
+def _templates() -> dict[str, np.ndarray]:
+    return {char: _draw_char(char) for char in "x0123456789"}
+
+
+def _card_with_text(text: str) -> np.ndarray:
+    card = np.full((110, 160, 3), 210, dtype=np.uint8)
+    card[66:, :] = 35  # 黑底数量条
+    y, x = 88, 10
+    for char in text:
+        glyph = _draw_char(char)
+        h, w = glyph.shape
+        card[y : y + h, x : x + w] = cv2.cvtColor(glyph, cv2.COLOR_GRAY2BGR)
+        x += w + 2
+    return card
+
+
+def test_recognize_quantity_from_synthetic_band():
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+    result = recognizer.recognize(_card_with_text("x12596"))
+    assert result.status == STATUS_OK
+    assert result.quantity == 12596
+    assert result.raw_text == "x12596"
+    assert result.confidence > 0.2
+
+
+def test_missing_prefix_marks_needs_review():
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+    result = recognizer.recognize(_card_with_text("12596"))
+    assert result.status == STATUS_NEEDS_REVIEW
+    assert result.quantity == 12596
+    assert "x 前缀" in result.failure_reason
+
+
+def test_empty_card_fails_with_reason():
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+    result = recognizer.recognize(np.empty((0, 0, 3), dtype=np.uint8))
+    assert result.status == STATUS_FAILED
+    assert result.quantity is None
+    assert result.failure_reason

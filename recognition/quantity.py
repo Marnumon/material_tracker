@@ -1,0 +1,234 @@
+"""阶段 3：材料数量识别（数量条数字字形匹配）。
+
+为什么不用整图 OCR：
+- 实验脚本已证明 RapidOCR 直接读数量条会漏字/反读（如 x17806 被读成 908）。
+- 本模块把黑底数量条中的白色字符分割为单字形，用系统字体渲染的数字字形模板做匹配。
+  游戏字体与 Verdana 的字形高度接近，跨两张截图（存在重叠行）结果完全一致。
+
+约定：
+- 只识别数量文本，不判断材料身份。
+- 字符模板由字体渲染得到，不含任何截图坐标、数量答案或游戏数据。
+- 低置信度时保留 needs_review / failed 状态和失败原因，不猜测数量。
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from models.schema import (
+    STATUS_FAILED,
+    STATUS_NEEDS_REVIEW,
+    STATUS_OK,
+    QuantityResult,
+)
+
+# 数量条位于卡片裁剪底部的相对区间，不含任何绝对像素坐标。
+_BAND_BOTTOM_RATIO = 0.72
+# 阈值 = 深色背景分位数 + (高亮分位数 - 深色背景分位数) * 该比例。
+# 数量条上方可能带图标残片，中位数会被拉高；低分位数更接近纯黑背景。
+_BACKGROUND_PERCENTILE = 10
+_THRESHOLD_RATIO = 0.30
+# 字符连通域的相对筛选条件。
+_MIN_AREA_RATIO = 0.005
+_MIN_HEIGHT_RATIO = 0.20
+_LOWER_REGION_RATIO = 0.35
+# 字形模板渲染参数。
+_RENDER_SIZE = 40
+_GLYPH_THRESHOLD = 60
+# 单字形置信度阈值：真实帧上正确字形约 0.41~0.70，残缺/错配更低。
+_GLYPH_OK = 0.30
+_GLYPH_REVIEW = 0.20
+# 任一数字字形低于该分数时，可能是边缘残片，整条数量标为待复核。
+_GLYPH_WEAK = 0.35
+# 常见 Windows 字体路径；按优先级选择第一个存在的。
+_FONT_CANDIDATES = (
+    "C:/Windows/Fonts/verdana.ttf",
+    "C:/Windows/Fonts/verdana_bd.ttf",
+)
+
+
+@dataclass
+class GlyphMatch:
+    """单个字符的匹配证据。"""
+
+    char: str
+    score: float
+    x: int
+
+
+def render_glyph_templates(
+    font_path: str | None = None, render_size: int = _RENDER_SIZE
+) -> dict[str, np.ndarray]:
+    """用系统字体渲染 0-9 与 x 的二值字形模板。
+
+    可通过 ``font_path`` 覆盖；渲染结果与截图内容无关，不含任何答案。
+    """
+    if font_path is None:
+        font_path = next((p for p in _FONT_CANDIDATES if os.path.exists(p)), "")
+        if not font_path:
+            matches = glob.glob("C:/Windows/Fonts/verdana*.ttf")
+            font_path = matches[0] if matches else ""
+    if not font_path or not os.path.exists(font_path):
+        raise FileNotFoundError("未找到 Verdana 字体，无法生成数字字形模板")
+
+    font = ImageFont.truetype(font_path, render_size)
+    templates: dict[str, np.ndarray] = {}
+    for char in "x0123456789":
+        image = Image.new("L", (80, 80), 0)
+        draw = ImageDraw.Draw(image)
+        draw.text((10, -5), char, font=font, fill=255)
+        array = np.asarray(image)
+        ys, xs = np.where(array > _GLYPH_THRESHOLD)
+        if len(xs) == 0:
+            continue
+        templates[char] = array[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    if "x" not in templates or not any(ch in templates for ch in "0123456789"):
+        raise ValueError("字体渲染出的字形模板不完整")
+    return templates
+
+
+def _quantity_band(card_image: np.ndarray) -> np.ndarray:
+    """按相对位置取卡片底部数量条区域。"""
+    if card_image is None or card_image.size == 0:
+        return np.empty((0, 0, 3), dtype=np.uint8)
+    top = int(card_image.shape[0] * _BAND_BOTTOM_RATIO)
+    return card_image[top:, :]
+
+
+def _segment_glyphs(band: np.ndarray) -> list[tuple[int, int, int, int, np.ndarray]]:
+    """在数量条中分割白色字符，返回按 x 排序的 (x, y, w, h, 二值图)。"""
+    gray = band if band.ndim == 2 else cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+    if gray.size == 0:
+        return []
+    background = float(np.percentile(gray, _BACKGROUND_PERCENTILE))
+    highlight = float(np.percentile(gray, 95))
+    threshold = int(max(40.0, background + (highlight - background) * _THRESHOLD_RATIO))
+    binary = (gray > threshold).astype(np.uint8) * 255
+    count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
+    min_area = max(20.0, binary.size * _MIN_AREA_RATIO)
+    min_height = max(6.0, gray.shape[0] * _MIN_HEIGHT_RATIO)
+    lower_start = gray.shape[0] * _LOWER_REGION_RATIO
+    glyphs: list[tuple[int, int, int, int, np.ndarray]] = []
+    for index in range(1, count):
+        x, y, width, height, area = (int(v) for v in stats[index])
+        if (
+            area >= min_area
+            and height >= min_height
+            and y >= lower_start
+            and x + width <= binary.shape[1]
+            and y + height <= binary.shape[0]
+        ):
+            glyphs.append((x, y, width, height, binary[y : y + height, x : x + width]))
+    glyphs.sort(key=lambda item: item[0])
+    return glyphs
+
+
+class QuantityRecognizer:
+    """用分割 + 字形模板匹配识别卡片数量。"""
+
+    def __init__(
+        self,
+        font_path: str | None = None,
+        glyph_templates: dict[str, np.ndarray] | None = None,
+        band_ratio: float = _BAND_BOTTOM_RATIO,
+        score_ok: float = _GLYPH_OK,
+        score_review: float = _GLYPH_REVIEW,
+    ) -> None:
+        self.templates = (
+            glyph_templates
+            if glyph_templates is not None
+            else render_glyph_templates(font_path)
+        )
+        self.band_ratio = band_ratio
+        self.score_ok = score_ok
+        self.score_review = score_review
+
+    def recognize(self, card_image: np.ndarray) -> QuantityResult:
+        """识别一张卡片的数量；失败时保留状态与原因。"""
+        band = _quantity_band(card_image)
+        if band.size == 0:
+            return QuantityResult(
+                status=STATUS_FAILED, failure_reason="卡片图像为空，无法读取数量条"
+            )
+        # band_ratio 可被注入（测试用），重新按实例比例截取。
+        if self.band_ratio != _BAND_BOTTOM_RATIO and card_image.ndim >= 2:
+            band = card_image[int(card_image.shape[0] * self.band_ratio) :, :]
+        glyphs = _segment_glyphs(band)
+        if not glyphs:
+            return QuantityResult(
+                status=STATUS_FAILED,
+                failure_reason="数量条中没有可分割的白色字符",
+            )
+
+        matches: list[GlyphMatch] = []
+        for x, _, width, height, glyph in glyphs:
+            best_char, best_score = "", -1.0
+            for char, template in self.templates.items():
+                scaled = cv2.resize(
+                    template, (width, height), interpolation=cv2.INTER_AREA
+                )
+                score = float(cv2.matchTemplate(glyph, scaled, cv2.TM_CCOEFF_NORMED)[0, 0])
+                if score > best_score:
+                    best_char, best_score = char, score
+            matches.append(GlyphMatch(best_char, best_score, x))
+
+        raw_text = "".join(match.char for match in matches)
+        # 忽略数量前缀前可能出现的图标残片。
+        prefix = next(
+            (index for index, match in enumerate(matches) if match.char == "x"), None
+        )
+        digits = [
+            match
+            for match in (matches[prefix + 1 :] if prefix is not None else matches)
+            if match.char.isdigit()
+        ]
+        if not digits:
+            return QuantityResult(
+                raw_text=raw_text,
+                confidence=round(float(np.mean([m.score for m in matches])), 4),
+                status=STATUS_FAILED,
+                failure_reason="没有识别出数字字符",
+            )
+
+        string = "".join(match.char for match in digits)
+        confidence = float(np.mean([m.score for m in digits]))
+        raw = raw_text if prefix is not None else f"(无x前缀){raw_text}"
+        if prefix is None:
+            return QuantityResult(
+                quantity=int(string),
+                raw_text=raw,
+                confidence=round(confidence, 4),
+                status=STATUS_NEEDS_REVIEW,
+                failure_reason="未识别到 x 前缀，数字仅部分可见",
+            )
+        if confidence < self.score_review:
+            return QuantityResult(
+                raw_text=raw,
+                confidence=round(confidence, 4),
+                status=STATUS_FAILED,
+                failure_reason=f"字形匹配均分 {confidence:.3f} 过低",
+            )
+        if confidence < self.score_ok or any(
+            match.score < _GLYPH_WEAK for match in digits
+        ):
+            return QuantityResult(
+                quantity=int(string),
+                raw_text=raw,
+                confidence=round(confidence, 4),
+                status=STATUS_NEEDS_REVIEW,
+                failure_reason=(
+                    f"字形匹配均分 {confidence:.3f} 不足或存在低置信度单字"
+                ),
+            )
+        return QuantityResult(
+            quantity=int(string),
+            raw_text=raw,
+            confidence=round(confidence, 4),
+            status=STATUS_OK,
+        )

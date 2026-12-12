@@ -7,3 +7,5 @@ from .card_detector import (  # noqa: F401
     detect_cards,
     detect_grid_lines,
 )
+from .identity import IdentityRecognizer, load_templates  # noqa: F401
+from .quantity import QuantityRecognizer, render_glyph_templates  # noqa: F401
