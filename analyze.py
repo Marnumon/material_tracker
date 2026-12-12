@@ -7,7 +7,8 @@
 做两件事：
 1. 对 BEFORE / AFTER 两轮截图各跑一次完整识别链路，构建库存快照；
 2. 比较两轮快照，把增加/减少/净变化与快照一起落盘到
-   data/tasks/<task_id>/analysis/。
+   data/tasks/<task_id>/analysis/，并自动生成可读的 report.html；
+   报告生成失败只提示、不影响分析结果与返回码。
 
 原则：
 - 只读原始截图，不删除、不移动、不覆盖任何帧。
@@ -26,6 +27,7 @@ from inventory.pipeline import RoundAnalysis, analyze_round
 from models.schema import ComparisonResult
 from modules import storage
 from modules.comparator import compare_snapshots
+from report import generate_report
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -180,6 +182,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     for kind in ("before", "after", "comparison"):
         print(f"[analyze] 已保存 {kind}：{paths[kind]}")
+
+    # 报告是附加产物：生成失败只提示，不改变分析本身的返回码。
+    report_path = generate_report(task_id, output_dir)
+    if report_path:
+        print(f"[analyze] 已生成可读报告：{report_path}")
+    else:
+        print("[analyze] 报告生成失败（不影响分析结果），可单独运行 report.py 重试")
 
     if comparison.completeness == "incomplete":
         print("[analyze] 数据不完整，未计算差值；补齐两轮截图后重跑本命令")

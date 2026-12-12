@@ -101,6 +101,50 @@ def test_main_writes_snapshots_and_comparison(tmp_path, monkeypatch) -> None:
     ]
 
 
+def test_main_generates_report_after_saving(tmp_path, monkeypatch) -> None:
+    """分析跑完自动生成可读报告，报告由落盘 JSON 产出的内容组成。"""
+    monkeypatch.setattr(analyze.manifest, "scan_frames", lambda directory: ["a.png", "b.png"])
+
+    def fake_round(paths, task_id, phase):
+        if phase == "before":
+            return _round(task_id, phase, {"蜂窝": (100, 1), "睡铃": (50, 1)})
+        return _round(task_id, phase, {"蜂窝": (130, 1), "睡铃": (50, 1)})
+
+    monkeypatch.setattr(analyze, "analyze_round", fake_round)
+    output = tmp_path / "analysis"
+    code = analyze.main(
+        [
+            "--task-id", "t1",
+            "--before-dir", str(tmp_path / "b"),
+            "--after-dir", str(tmp_path / "a"),
+            "--output-dir", str(output),
+        ]
+    )
+    assert code == 0
+
+    report = output / "report.html"
+    assert report.exists()
+    text = report.read_text(encoding="utf-8")
+    assert "材料库存差值报告" in text
+    assert "t1" in text
+    assert "蜂窝" in text
+
+
+def test_report_failure_does_not_change_analysis_result(tmp_path, monkeypatch, capsys) -> None:
+    """报告是附加产物：生成失败时给出提示，但不改变 analyze 的返回码。"""
+    monkeypatch.setattr(analyze.manifest, "scan_frames", lambda directory: ["a.png"])
+
+    def fake_round(paths, task_id, phase):
+        return _round(task_id, phase, {"蜂窝": (100, 1)})
+
+    monkeypatch.setattr(analyze, "analyze_round", fake_round)
+    monkeypatch.setattr(analyze, "generate_report", lambda task_id, output_dir: None)
+    output = tmp_path / "analysis"
+    code = analyze.main(["--task-id", "t1", "--output-dir", str(output)])
+    assert code == 0
+    assert "报告" in capsys.readouterr().out
+
+
 def test_main_keeps_incomplete_result_without_fabricating_zero(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(analyze.manifest, "scan_frames", lambda directory: ["a.png"])
 
