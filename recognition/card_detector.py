@@ -31,6 +31,9 @@ _TEXTURE_EMPTY_RATIO = 0.20
 _TEXTURE_REVIEW_RATIO = 0.50
 _CONFIDENCE_REVIEW = 0.35
 _REGION_DENSITY_RATIO = 0.60
+# 核心列两侧允许保留锚点数达到峰值一半的相邻列：材料列首尾常因卡片颜色偏暗
+# 少一两个锚点，但详情面板/图标栏几乎没有锚点，不会被纳入。
+_REGION_EDGE_RATIO = 0.50
 # 行方向没有详情面板混入的问题，边缘行常因残缺候选偏少，
 # 用更宽松的阈值避免把底部有效卡片行判到区域外。
 _REGION_ROW_DENSITY_RATIO = 0.40
@@ -48,6 +51,10 @@ _HARMONIC_RATIO = 0.75
 # 背景纹理上。卡片图标区是浅米色（HSV 高 V、低 S），在任意背景下都稳定。
 _CARD_V_MIN = 185          # 卡片浅色区的亮度下限（HSV V，0-255）
 _CARD_S_MAX = 75           # 卡片浅色区的饱和度上限（米/灰/白均低饱和）
+# 卡片底色是暖米色（OpenCV H 约 15~30），雪地/蓝天是冷色（H 约 100+）。
+# 只看 V/S 会把高亮低饱和的雪地当成卡片，令连通块合并、行周期失效。
+_CARD_H_MAX = 45           # 暖色/中性色上限；灰度图 H=0 天然满足
+_CARD_H_WRAP_MIN = 170      # 红色环绕段也视为暖色
 _CLOSE_W_RATIO = 1 / 300   # 形态学闭合核宽，按图宽比例
 _CLOSE_H_RATIO = 1 / 200   # 形态学闭合核高，按图高比例
 _BLK_W_RANGE = (0.03, 0.20)   # 卡片块宽占图宽比例（兼容高分辨率真实图与合成图）
@@ -101,15 +108,18 @@ class GridInfo:
 def _card_color_mask(gray_or_bgr: np.ndarray) -> np.ndarray:
     """提取卡片图标区的浅色（高亮低饱和）区域为二值 mask。
 
-    输入可以是 BGR 或灰度。灰度图视为 V=S=0，天然满足浅色条件，
-    使合成测试仍可用中性灰卡片。真实截图用 HSV 的 V/S 判断，
-    与背景明暗无关。
+    输入可以是 BGR 或灰度。    灰度图视为 V=S=0，天然满足浅色条件，
+    使合成测试仍可用中性灰卡片。真实截图用 HSV 的 V/S/H 判断：
+    卡片是暖米色，雪地/蓝天虽亮且低饱和但色相偏冷，必须排除。
     """
     if gray_or_bgr.ndim == 2:
         return np.full(gray_or_bgr.shape, 255, dtype=np.uint8)
     hsv = cv2.cvtColor(gray_or_bgr, cv2.COLOR_BGR2HSV)
-    s, v = hsv[:, :, 1], hsv[:, :, 2]
-    return ((v > _CARD_V_MIN) & (s < _CARD_S_MAX)).astype(np.uint8) * 255
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    warm = (h <= _CARD_H_MAX) | (h >= _CARD_H_WRAP_MIN)
+    return (
+        (v > _CARD_V_MIN) & (s < _CARD_S_MAX) & warm
+    ).astype(np.uint8) * 255
 
 
 def _card_blocks(mask: np.ndarray) -> list[tuple[float, float]]:
@@ -582,6 +592,25 @@ def _longest_run(indices: list[int]) -> tuple[int, int]:
     return best_start, best_end
 
 
+def _longest_run_with_gaps(indices: list[int], max_gap: int = 1) -> tuple[int, int]:
+    """找最长近似连续段，允许少量列因个别锚点不足而出现空洞。
+
+    不降低列密度阈值就能跨过单列凹陷，避免把右侧面板重新纳入区域。
+    """
+    if not indices:
+        return (0, 0)
+    best_start = prev_start = indices[0]
+    best_end = prev_end = indices[0]
+    for idx in indices[1:]:
+        if idx - prev_end <= max_gap + 1:
+            prev_end = idx
+        else:
+            prev_start = prev_end = idx
+        if prev_end - prev_start > best_end - best_start:
+            best_start, best_end = prev_start, prev_end
+    return best_start, best_end
+
+
 def detect_backpack_region(image: np.ndarray) -> BackpackRegion | None:
     """依据非空候选在网格行列上的密度推断背包区域。"""
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -629,11 +658,16 @@ def detect_backpack_region(image: np.ndarray) -> BackpackRegion | None:
     if not cols or not rows:
         return None
 
-    core_col_start, core_col_end = _longest_run(cols)
+    core_col_start, core_col_end = _longest_run_with_gaps(cols)
     row_start, row_end = _longest_run(rows)
-    # 不再无条件向两侧扩列：旧做法会把紧贴材料列的左侧图标栏、
-    # 右侧空白栏（亮度低、形状不达标）一并纳入 region。
+    # 核心列两侧只接纳锚点数达到峰值一半的相邻材料列；图标栏和详情面板
+    # 几乎没有锚点，因此不会像旧做法那样被无条件扩进 region。
+    edge_threshold = max(col_counts.values()) * _REGION_EDGE_RATIO
     col_start, col_end = core_col_start, core_col_end
+    while col_counts.get(col_start - 1, 0) >= edge_threshold:
+        col_start -= 1
+    while col_counts.get(col_end + 1, 0) >= edge_threshold:
+        col_end += 1
     selected = [c for c in useful if col_start <= c.col <= col_end and row_start <= c.row <= row_end]
     if not selected:
         return None

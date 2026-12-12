@@ -12,6 +12,7 @@ from recognition.card_detector import (
     STATUS_NEEDS_REVIEW,
     STATUS_OK,
     CardCandidate,
+    _card_color_mask,
     flag_truncated_cards,
 )
 
@@ -312,6 +313,7 @@ def test_deharmonic_rejects_doubled_period() -> None:
 _BACKGROUND_COLORS = [
     (25, 25, 25),     # 暗色场景
     (235, 190, 120),  # 亮蓝天（BGR）
+    (240, 238, 235),  # 低饱和冷白/雪地，色相与卡片底色不同
     (90, 170, 70),    # 绿地
     (120, 80, 45),    # 深水/夜景
 ]
@@ -344,6 +346,32 @@ def test_grid_is_invariant_to_background_color() -> None:
         assert lines == base_lines, f"背景 {bg} 的列线漂移: {lines} vs {base_lines}"
         assert aligned >= 12, f"背景 {bg} 下对齐的卡片过少: {aligned}"
     assert base_aligned >= 12
+
+
+def test_backpack_region_covers_full_grid_on_cold_white_background() -> None:
+    """低饱和冷白背景不能把背包区域缩成局部一小块。"""
+    img, _ = _synthetic_grid(
+        900, 700, pitch=140, card_w=112, card_h=100,
+        offset_x=70, offset_y=60, background=(240, 238, 235),
+    )
+
+    region = detect_backpack_region(img)
+
+    assert region is not None
+    assert region.bbox[2] - region.bbox[0] > 500
+    assert region.col_range[1] - region.col_range[0] >= 4
+
+
+def test_card_color_mask_rejects_cold_bright_background() -> None:
+    """低饱和冷白雪地不能与暖米色卡片共用同一个浅色掩膜。"""
+    img = np.zeros((10, 10, 3), dtype=np.uint8)
+    img[0, 0] = (224, 237, 243)  # 卡片暖米色（BGR）
+    img[1, 1] = (239, 216, 202)  # 雪地冷白色（BGR）
+
+    mask = _card_color_mask(img)
+
+    assert mask[0, 0] == 255
+    assert mask[1, 1] == 0
 
 
 def test_truncated_card_is_flagged_by_same_frame_baseline() -> None:
