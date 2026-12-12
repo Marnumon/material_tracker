@@ -28,6 +28,7 @@ from models.schema import ComparisonResult
 from modules import storage
 from modules.comparator import compare_snapshots
 from report import generate_report
+from report_data import save_report_data
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -183,6 +184,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     for kind in ("before", "after", "comparison"):
         print(f"[analyze] 已保存 {kind}：{paths[kind]}")
+
+    # 统一报告数据供 UI/后续报告页读取；失败只提示，不影响分析本身。
+    report_data_path = save_report_data(task_id, output_dir)
+    if report_data_path:
+        print(f"[analyze] 已保存 report_data：{report_data_path}")
+    else:
+        print("[analyze] report_data 生成失败（不影响分析结果）")
 
     # 报告是附加产物：生成失败只提示，不改变分析本身的返回码。
     report_path = generate_report(task_id, output_dir)
