@@ -38,15 +38,9 @@ def test_format_net_delta() -> None:
     assert desktop.format_net_delta(True) == "—"
 
 
-def test_task_start_and_finish_time() -> None:
+def test_task_start_time() -> None:
     assert desktop.task_start_time("20261213_133312") == "12-13 13:33"
     assert desktop.task_start_time("t1", {"created_at": "2026-01-02T03:04:05"}) == "01-02 03:04"
-    assert desktop.task_finish_time("20261213_133312", desktop.STATUS_RUNNING) == ""
-    assert desktop.task_finish_time(
-        "t1", desktop.STATUS_DONE, {"confirmed_at": "2026-01-02T03:04:05"}
-    ) == "01-02 03:04"
-    # 完成态但没有确认时间，不臆造完成时间。
-    assert desktop.task_finish_time("t1", desktop.STATUS_DONE, {"updated_at": "2026-01-02T03:04:05"}) == ""
 
 
 def test_scan_task_ids_includes_unanalyzed(tmp_path, monkeypatch) -> None:

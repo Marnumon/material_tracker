@@ -1,6 +1,6 @@
 """材料统计器桌面入口：任务面板（主页）+ 材料差异看板（详情页）。
 
-主页以任务列表为中心：任务名 / 状态 / 净变化 / 开始与完成时间 / 描述，
+主页以任务列表为中心：任务名 / 状态 / 净变化 / 开始时间 / 描述，
 可查看、新建、删除任务。状态只有「完成」和「进行中」两态：
 完成 = 已提交 BEFORE 与 AFTER 截图 + 已分析 + 用户核对后保存确认；其余皆为进行中。
 详情页看展示材料增减：图标 + 显示名 + BEFORE/AFTER + 变化量，
@@ -34,7 +34,16 @@ from typing import Any, Callable
 
 import history
 import report_editor
-from inventory import display_names, manifest, run_state, task, task_labels, task_meta
+from inventory import (
+    display_names,
+    excluded_materials,
+    inventory_order,
+    manifest,
+    run_state,
+    task,
+    task_labels,
+    task_meta,
+)
 from modules import storage
 
 # 任务面板只有两态：完成 / 进行中（内部稳定值 -> 中文标签）。
@@ -53,6 +62,12 @@ ICON_EXTS = (".webp", ".png", ".jpg", ".jpeg", ".bmp")
 # 图标按正方形等比缩放完整显示，行高略大于图标避免上下被裁切。
 ICON_SIZE = 24
 ROW_HEIGHT = 32
+# 详情页左侧截图区固定宽度；右侧材料列表吸收其余空间。
+CAPTURE_COLUMN_WIDTH = 230
+
+# 采集物分两类：这四种 material_id 归为「矿」，其余归为「花」。
+# 用稳定的 material_id（而非显示名）判定，改显示名不影响分类。
+ORE_MATERIAL_IDS = frozenset({"黑晶琉璃", "黄石榴石", "蓝晶碧玺", "紫莲刚玉"})
 
 # 增加绿、减少红、无法比较橙。用户明确指定增绿减红（与股市惯例相反）。
 COLOR_INCREASE = "#1b8f3a"
@@ -119,7 +134,10 @@ def _int(value: Any, default: int = 0) -> int:
 
 
 def _material_quantities(payload: dict[str, Any]) -> dict[str, dict[str, int]]:
-    """把快照 payload 转成 {material_id: {quantity, stack_count}}。"""
+    """把快照 payload 转成 {material_id: {quantity, stack_count}}。
+
+    展示层排除名单内的材料（用户认定非采集物）不计入，原始 JSON 不改。
+    """
     result: dict[str, dict[str, int]] = {}
     raw = payload.get("materials", {})
     if not isinstance(raw, dict):
@@ -128,6 +146,8 @@ def _material_quantities(payload: dict[str, Any]) -> dict[str, dict[str, int]]:
         if not isinstance(value, dict):
             continue
         material_id = str(value.get("material_id") or key)
+        if excluded_materials.is_excluded(material_id):
+            continue
         result[material_id] = {
             "quantity": _int(value.get("quantity", 0)),
             "stack_count": _int(value.get("stack_count", 1), 1),
@@ -207,15 +227,6 @@ def task_start_time(task_id: str, state: dict[str, Any] | None = None) -> str:
     return ""
 
 
-def task_finish_time(task_id: str, status: str, state: dict[str, Any] | None = None) -> str:
-    """完成时间：仅「完成」任务显示，取用户确认时间（confirmed_at）。"""
-    if status != STATUS_DONE:
-        return ""
-    if isinstance(state, dict) and state.get("confirmed_at"):
-        return _display_time(state.get("confirmed_at"))
-    return ""
-
-
 def infer_task_status(
     state: dict[str, Any] | None,
     has_before: bool,
@@ -281,10 +292,10 @@ def build_task_rows(
                 "status_label": STATUS_LABELS.get(status, status),
                 "net_delta": delta if isinstance(delta, int) and not isinstance(delta, bool) else None,
                 "started_at": task_start_time(task_id, state),
-                "finished_at": task_finish_time(task_id, status, state),
                 "description": task_meta.get_note(task_id, notes),
                 "has_report": has_report,
-                "can_view": has_report,
+                # 任何任务都可进入：有报告看看板，无报告进采集区继续完成。
+                "can_view": True,
             }
         )
     return rows
@@ -299,6 +310,176 @@ def format_net_delta(value: Any) -> str:
     if value < 0:
         return "-" + format_count(abs(value))
     return "0"
+
+
+# ---- 图片查看器辅助（纯函数，便于测试）----
+def fit_image_scale(img_size: tuple[int, int], view_size: tuple[int, int], padding: int = 24) -> float:
+    """计算「适应窗口」缩放比：完整放入视图，且小图不放大（最大 1.0）。"""
+    img_w, img_h = img_size
+    view_w, view_h = view_size
+    if img_w <= 0 or img_h <= 0 or view_w <= 0 or view_h <= 0:
+        return 1.0
+    avail_w = max(1, view_w - padding)
+    avail_h = max(1, view_h - padding)
+    return min(1.0, avail_w / img_w, avail_h / img_h)
+
+
+def zoom_at_point(
+    scale: float,
+    offset: tuple[float, float],
+    point: tuple[float, float],
+    factor: float,
+    bounds: tuple[float, float] = (0.1, 8.0),
+) -> tuple[float, tuple[float, float]]:
+    """以鼠标 point 为锚点缩放：锚点在画面中的位置保持不变。
+
+    scale 为当前缩放比，offset 为图片左上角相对画布的偏移；返回新 scale 与新 offset。
+    """
+    new_scale = min(bounds[1], max(bounds[0], scale * factor))
+    ratio = new_scale / scale
+    px, py = point
+    ox, oy = offset
+    new_offset = (px - (px - ox) * ratio, py - (py - oy) * ratio)
+    return new_scale, new_offset
+
+
+# ---- 采集截图数据层（纯函数，便于测试；不触碰识别证据）----
+_CAPTURE_DONE = "__capture_done__"
+_FRAME_NAME_RE = re.compile(r"^frame_(\d+)\.png$")
+
+
+def capture_done_token(phase: str) -> tuple[str, str]:
+    """采集子进程结束消息：与 analyze 的普通 DONE 区分开。"""
+    return (_CAPTURE_DONE, phase)
+
+
+def is_capture_done(item: Any) -> str | None:
+    """若 item 是采集结束消息则返回 phase，否则返回 None。"""
+    if isinstance(item, tuple) and len(item) == 2 and item[0] == _CAPTURE_DONE:
+        return str(item[1])
+    return None
+
+
+def has_report(task_id: str) -> bool:
+    """任务是否已生成分析报告：决定右侧材料区是否渲染、截图区是否锁定。"""
+    return os.path.isfile(paths_for_task(task_id)["report"])
+
+
+def detail_mode(task_id: str) -> str:
+    """按报告判定材料区状态（左侧截图区始终显示，与此无关）。"""
+    return "board" if has_report(task_id) else "collect"
+
+
+def create_new_task(now: Any = None) -> str:
+    """本地新建一个任务：生成 ID、建两轮目录、初始化「进行中」状态、写为当前任务。
+
+    不启动任何子进程、不等待截图；调用方可直接进入该任务的采集区继续。
+    同秒重复创建时自动追加数字后缀，避免覆盖。
+    """
+    from datetime import datetime
+
+    moment = now if isinstance(now, datetime) else None
+    base = task.generate_task_id(moment)
+    task_id = base
+    suffix = 2
+    while os.path.isdir(task.task_directory(task_id)):
+        task_id = f"{base}_{suffix}"
+        suffix += 1
+    for phase in (task.PHASE_BEFORE, task.PHASE_AFTER):
+        os.makedirs(task.round_directory(task_id, phase), exist_ok=True)
+    run_state.set_status(
+        task_id,
+        run_state.STATUS_WAITING_BEFORE,
+        "新任务已创建，请提交采集前 / 采集后截图",
+    )
+    task.write_current_task_id(task_id)
+    return task_id
+
+
+def phase_frames(task_id: str, phase: str) -> list[str]:
+    """列出某轮已提交的截图帧（按编号排序）。"""
+    try:
+        return manifest.scan_frames(task.round_directory(task_id, phase))
+    except OSError:
+        return []
+
+
+def _next_frame_number(frames: list[str]) -> int:
+    """从帧路径列表求最大 frame_NNN 编号。"""
+    highest = 0
+    for path in frames:
+        match = _FRAME_NAME_RE.fullmatch(os.path.basename(path))
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return highest
+
+
+def import_image_files(task_id: str, phase: str, src_paths: list[str]) -> dict[str, Any]:
+    """把用户选择的本地图片导入为采集帧（统一转 PNG、不缩放），只追加不覆盖。
+
+    编号从目录内最大帧号继续；导入成功后重建 manifest。
+    """
+    result: dict[str, Any] = {"ok": False, "imported": [], "errors": []}
+    if not task.is_valid_phase(phase):
+        result["errors"].append(f"非法采集阶段：{phase}")
+        return result
+    directory = task.round_directory(task_id, phase)
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except OSError as exc:
+        result["errors"].append(f"无法创建目录：{exc}")
+        return result
+
+    counter = _next_frame_number(phase_frames(task_id, phase))
+    try:
+        from PIL import Image
+    except ImportError:
+        result["errors"].append("缺少 Pillow，无法导入图片")
+        return result
+
+    for src in src_paths:
+        if not isinstance(src, str) or not os.path.isfile(src):
+            result["errors"].append(f"文件不存在：{src}")
+            continue
+        counter += 1
+        dst = os.path.join(directory, f"frame_{counter:03d}.png")
+        try:
+            with Image.open(src) as img:
+                img.convert("RGB").save(dst, "PNG")
+        except Exception as exc:
+            counter -= 1
+            result["errors"].append(f"导入失败 {os.path.basename(src)}：{exc}")
+            continue
+        result["imported"].append(dst)
+
+    if not result["imported"]:
+        return result
+    if not manifest.write_manifest(task_id, phase, directory):
+        result["errors"].append("截图已导入，但 manifest 写入失败")
+        return result
+    result["ok"] = True
+    return result
+
+
+def remove_phase_frame(task_id: str, phase: str, frame_path: str) -> bool:
+    """删除单个采集帧并重建 manifest；只允许删该 phase 目录内的 frame_NNN.png。"""
+    if not task.is_valid_phase(phase):
+        return False
+    directory = os.path.abspath(task.round_directory(task_id, phase))
+    target = os.path.abspath(frame_path)
+    if os.path.dirname(target) != directory:
+        return False
+    if not _FRAME_NAME_RE.fullmatch(os.path.basename(target)):
+        return False
+    if not os.path.isfile(target):
+        return False
+    try:
+        os.remove(target)
+    except OSError as exc:
+        print(f"[desktop] 删除截图失败：{exc}")
+        return False
+    manifest.write_manifest(task_id, phase, directory)
+    return True
 
 
 def load_board(
@@ -327,7 +508,7 @@ def load_board(
         if not isinstance(item, dict):
             continue
         material_id = str(item.get("material_id", ""))
-        if not material_id:
+        if not material_id or excluded_materials.is_excluded(material_id):
             continue
         before_qty = before_mats.get(material_id, {}).get("quantity")
         after_qty = after_mats.get(material_id, {}).get("quantity")
@@ -350,7 +531,7 @@ def load_board(
         if not isinstance(item, dict):
             continue
         material_id = str(item.get("material_id", ""))
-        if not material_id:
+        if not material_id or excluded_materials.is_excluded(material_id):
             continue
         quantity = _int(item.get("quantity", 0))
         present_in = str(item.get("present_in", ""))
@@ -369,7 +550,8 @@ def load_board(
             }
         )
 
-    rows.sort(key=lambda row: (-abs(_int(row["delta"])), str(row["display"])))
+    # 按游戏背包默认顺序排列，方便用户对照背包逐项核对；不用变化量排序。
+    inventory_order.sort_rows(rows)
     return {
         "task_id": task_id,
         "source": source,
@@ -407,6 +589,40 @@ def format_delta(row: dict[str, Any]) -> str:
     if delta < 0:
         return "-" + format_count(abs(delta))
     return "0"
+
+
+def category_net_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """按矿/花两类汇总「本次净变化量」（delta 之和）。
+
+    口径（用户确认）：
+    - 只统计有可靠 delta 的 changed 行；unmatched 无 delta（缺失侧不可信），
+      一律不参与，绝不把缺口当 0 或臆造数量。
+    - delta 非整数的行跳过。
+    - 矿：material_id 在 ORE_MATERIAL_IDS 内；其余全部计入花。
+    返回 {"ore": int, "flower": int}，均为净变化（可为负）。
+    """
+    totals = {"ore": 0, "flower": 0}
+    for row in rows:
+        if row.get("kind") != "changed":
+            continue
+        delta = row.get("delta")
+        if not isinstance(delta, int) or isinstance(delta, bool):
+            continue
+        key = "ore" if str(row.get("material_id", "")) in ORE_MATERIAL_IDS else "flower"
+        totals[key] += delta
+    return totals
+
+
+def format_category_summary(totals: dict[str, int]) -> str:
+    """生成「矿 X - 花 Y」文本，数量用 format_count 千分位格式，含正负号。"""
+    def signed(value: int) -> str:
+        if value > 0:
+            return "+" + format_count(value)
+        if value < 0:
+            return "-" + format_count(abs(value))
+        return "0"
+
+    return f"矿 {signed(_int(totals.get('ore', 0)))} - 花 {signed(_int(totals.get('flower', 0)))}"
 
 
 def row_color(row: dict[str, Any]) -> str:
@@ -573,8 +789,13 @@ def start_process(kind: str, task_id: str | None = None) -> subprocess.Popen:
     return subprocess.Popen(cmd, **kwargs)
 
 
-def pump_process(proc: subprocess.Popen, label: str, output: "queue.Queue[Any]") -> None:
-    """后台读子进程输出进队列，结束时写完成标记与 DONE。"""
+def pump_process(
+    proc: subprocess.Popen,
+    label: str,
+    output: "queue.Queue[Any]",
+    done_token: Any = DONE,
+) -> None:
+    """后台读子进程输出进队列，结束时写完成标记与 done_token。"""
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -583,7 +804,145 @@ def pump_process(proc: subprocess.Popen, label: str, output: "queue.Queue[Any]")
         pass
     finally:
         output.put(f"<<< {label} 结束（退出码 {proc.returncode}）\n")
-        output.put(DONE)
+        output.put(done_token)
+
+
+class ImageViewer:
+    """独立居中的图片查看窗口：滚轮以鼠标为锚点缩放，左键拖拽平移。
+
+    - 打开时在屏幕正中央，尺寸自适应图片但不超过屏幕 90%。
+    - 滚轮缩放（Windows/Mac 的 MouseWheel，Linux 的 Button-4/5）。
+    - 按住左键拖动图片平移；工具栏提供「适应窗口 / 1:1」。
+    - 图片用 Canvas 承载，缩略图点击时由 DesktopApp 打开本窗口。
+    """
+
+    def __init__(self, parent: Any, path: str, title: str = "") -> None:
+        import tkinter as tk
+
+        self.tk = tk
+        self.path = path
+        self._image = self._load_image(path)  # PIL Image 对象
+        self._photo: Any = None
+        self.scale = 1.0
+        self.offset: tuple[float, float] = (0.0, 0.0)
+        self._drag_start: tuple[float, float] | None = None
+
+        self.win = tk.Toplevel(parent)
+        self.win.title(title or os.path.basename(path))
+        self._center_window()
+
+        # 工具栏
+        bar = tk.Frame(self.win)
+        bar.pack(side="top", fill="x")
+        tk.Button(bar, text="适应窗口", command=self.fit_window).pack(side="left", padx=(8, 4), pady=6)
+        tk.Button(bar, text="1:1", command=self.actual_size).pack(side="left", padx=4, pady=6)
+
+        # 画布承载图片
+        self.canvas = tk.Canvas(self.win, bg="#2b2b2b", highlightthickness=0)
+        self.canvas.pack(side="top", fill="both", expand=True)
+        self._canvas_item = self.canvas.create_image(0, 0, anchor="nw")
+
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self.canvas.bind("<Button-4>", self._on_wheel_linux)
+        self.canvas.bind("<Button-5>", self._on_wheel_linux)
+        self.canvas.bind("<ButtonPress-1>", self._on_drag_start)
+        self.canvas.bind("<B1-Motion>", self._on_drag_move)
+        self.canvas.bind("<ButtonRelease-1>", self._on_drag_end)
+        self.win.bind("<Escape>", lambda _e: self.win.destroy())
+
+        # 窗口首次真实渲染后画布尺寸才准确，延迟一帧再做初始适配。
+        self.win.after(50, self.fit_window)
+
+    def _load_image(self, path: str) -> Any:
+        from PIL import Image
+
+        self._resample = getattr(Image, "LANCZOS", 3)
+        return Image.open(path).convert("RGBA")
+
+    # 查看窗口尽量小，避免遮挡后面的材料列表；图片再大也靠滚轮缩放查看细节。
+    MAX_VIEWER_SIZE = (720, 540)
+    MIN_VIEWER_SIZE = (360, 280)
+
+    def _center_window(self) -> None:
+        """屏幕正中打开，窗口取图片与屏幕的较小值，并有绝对尺寸上限。"""
+        img_w, img_h = self._image.size
+        screen_w = self.win.winfo_screenwidth()
+        screen_h = self.win.winfo_screenheight()
+        max_w, max_h = self.MAX_VIEWER_SIZE
+        min_w, min_h = self.MIN_VIEWER_SIZE
+        win_w = min(img_w + 40, max_w, int(screen_w * 0.5))
+        win_h = min(img_h + 60, max_h, int(screen_h * 0.5))
+        win_w, win_h = max(win_w, min_w), max(win_h, min_h)
+        self._win_size = (win_w, win_h)
+        x = (screen_w - win_w) // 2
+        y = (screen_h - win_h) // 2
+        self.win.geometry(f"{win_w}x{win_h}+{x}+{y}")
+
+    def _canvas_size(self) -> tuple[int, int]:
+        width = self.canvas.winfo_width()
+        height = self.canvas.winfo_height()
+        if width <= 1 or height <= 1:
+            # 窗口尚未渲染时 canvas 尺寸为 1，退回窗口尺寸（扣工具栏）兜底。
+            width, height = self._win_size[0], max(1, self._win_size[1] - 40)
+        return (width, height)
+
+    def _render(self) -> None:
+        from PIL import ImageTk
+
+        width = max(1, int(self._image.width * self.scale))
+        height = max(1, int(self._image.height * self.scale))
+        resized = self._image.resize((width, height), self._resample)
+        self._photo = ImageTk.PhotoImage(resized)
+        self.canvas.itemconfig(self._canvas_item, image=self._photo)
+        self.canvas.coords(self._canvas_item, self.offset[0], self.offset[1])
+
+    def fit_window(self) -> None:
+        """缩放并居中，使整张图片落在当前窗口内（小图不放大）。"""
+        self.scale = fit_image_scale(self._image.size, self._canvas_size())
+        cw, ch = self._canvas_size()
+        self.offset = (
+            (cw - self._image.width * self.scale) / 2,
+            (ch - self._image.height * self.scale) / 2,
+        )
+        self._render()
+
+    def actual_size(self) -> None:
+        self.scale = 1.0
+        cw, ch = self._canvas_size()
+        self.offset = (
+            (cw - self._image.width) / 2,
+            (ch - self._image.height) / 2,
+        )
+        self._render()
+
+    def _zoom_center(self, factor: float) -> None:
+        """以画布正中央为锚点缩放：图片中心不移动，避免鼠标位置缩放导致图片乱跑。"""
+        cw, ch = self._canvas_size()
+        self.scale, self.offset = zoom_at_point(
+            self.scale, self.offset, (cw / 2, ch / 2), factor
+        )
+        self._render()
+
+    def _on_wheel(self, event: Any) -> None:
+        self._zoom_center(1.1 if event.delta > 0 else 1 / 1.1)
+
+    def _on_wheel_linux(self, event: Any) -> None:
+        self._zoom_center(1.1 if getattr(event, "num", 4) == 4 else 1 / 1.1)
+
+    def _on_drag_start(self, event: Any) -> None:
+        self._drag_start = (float(event.x), float(event.y))
+
+    def _on_drag_move(self, event: Any) -> None:
+        if self._drag_start is None:
+            return
+        dx = float(event.x) - self._drag_start[0]
+        dy = float(event.y) - self._drag_start[1]
+        self.offset = (self.offset[0] + dx, self.offset[1] + dy)
+        self._drag_start = (float(event.x), float(event.y))
+        self.canvas.coords(self._canvas_item, self.offset[0], self.offset[1])
+
+    def _on_drag_end(self, _event: Any) -> None:
+        self._drag_start = None
 
 
 class DesktopApp:
@@ -625,6 +984,7 @@ class DesktopApp:
         self._pending: tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]] | None = None
         self.proc: subprocess.Popen | None = None
         self.proc_task: str | None = None
+        self.capture_procs: dict[str, subprocess.Popen] = {}
         self._page: str = "home"
 
         # 两页叠放在同一单元格，用 tkraise 切换显示。
@@ -653,7 +1013,14 @@ class DesktopApp:
 
     def _show_detail(self, task_id: str) -> None:
         self._page = "detail"
-        self._select_task(task_id)
+        self.current_task = task_id
+        # 左侧截图区始终显示（位置固定）；右侧材料列表仅在已出报告时渲染，
+        # 否则显示占位提示——这就是新建任务与已分析任务在详情页的唯一区别。
+        self._refresh_collect_area()
+        if has_report(task_id):
+            self._select_task(task_id)
+        else:
+            self._show_empty("提交采集前/采集后截图并分析后，这里显示材料差异")
         self.page_detail.tkraise()
 
     # ---------- 构建：菜单 ----------
@@ -662,14 +1029,7 @@ class DesktopApp:
         menubar = tk.Menu(self.root)
 
         task_menu = tk.Menu(menubar, tearoff=0)
-        task_menu.add_command(label="新建任务", command=lambda: self._run_kind("新建任务", "new"))
-        task_menu.add_separator()
-        task_menu.add_command(
-            label="采集前截图", command=lambda: self._run_kind("采集前截图", "capture_before", self.current_task)
-        )
-        task_menu.add_command(
-            label="采集后截图", command=lambda: self._run_kind("采集后截图", "capture_after", self.current_task)
-        )
+        task_menu.add_command(label="新建任务", command=self._new_task)
         task_menu.add_command(label="重新分析当前任务", command=self._analyze)
         menubar.add_cascade(label="任务", menu=task_menu)
         self.task_menu = task_menu
@@ -695,7 +1055,7 @@ class DesktopApp:
         bar.grid(row=0, column=0, sticky="ew")
         self.view_btn = ttk.Button(bar, text="查看任务", command=self._view_selected, state="disabled")
         self.view_btn.grid(row=0, column=0, padx=(0, 4))
-        self.new_btn = ttk.Button(bar, text="新建任务", command=lambda: self._run_kind("新建任务", "new"))
+        self.new_btn = ttk.Button(bar, text="新建任务", command=self._new_task)
         self.new_btn.grid(row=0, column=1, padx=4)
         self.delete_btn_home = ttk.Button(bar, text="删除任务", command=self._delete_selected, state="disabled")
         self.delete_btn_home.grid(row=0, column=2, padx=4)
@@ -707,20 +1067,18 @@ class DesktopApp:
         frame.grid(row=1, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
-        columns = ("status", "net", "start", "finish", "description")
+        columns = ("status", "net", "start", "description")
         self.task_tree = ttk.Treeview(frame, columns=columns, show="tree headings", height=18)
         self.task_tree.heading("#0", text="任务名")
         self.task_tree.heading("status", text="状态")
         self.task_tree.heading("net", text="净变化")
         self.task_tree.heading("start", text="开始时间")
-        self.task_tree.heading("finish", text="完成时间")
         self.task_tree.heading("description", text="描述")
-        self.task_tree.column("#0", width=260, stretch=True)
+        self.task_tree.column("#0", width=180, stretch=True)
         self.task_tree.column("status", width=90, anchor="center")
         self.task_tree.column("net", width=140, anchor="center")
         self.task_tree.column("start", width=130, anchor="center")
-        self.task_tree.column("finish", width=130, anchor="center")
-        self.task_tree.column("description", width=220, stretch=True)
+        self.task_tree.column("description", width=280, stretch=True)
         self.task_tree.tag_configure("increase", foreground=COLOR_INCREASE)
         self.task_tree.tag_configure("decrease", foreground=COLOR_DECREASE)
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.task_tree.yview)
@@ -735,41 +1093,291 @@ class DesktopApp:
             row=2, column=0, sticky="w", padx=(18, 12), pady=(2, 10)
         )
 
-    # ---------- 构建：详情页（差异看板） ----------
+    # ---------- 构建：详情页（左截图 + 右材料列表） ----------
     def _build_detail(self) -> None:
         ttk = self.ttk
         page = self.page_detail
         page.columnconfigure(0, weight=1)
+        # 覆盖 __init__ 里为旧叠放结构设的 row0 weight：顶部/底部栏不伸展，仅主体行伸展。
+        page.rowconfigure(0, weight=0)
         page.rowconfigure(1, weight=1)
+        page.rowconfigure(2, weight=0)
+
+        # 顶部栏（返回 / 任务名 / 摘要 / 图例）——整页共享一份。
         self._build_detail_top()
+
+        # 主体：左侧截图区固定宽度、始终显示；右侧材料列表随窗口伸展。
+        body = ttk.Frame(page, padding=(12, 4, 12, 0))
+        body.grid(row=1, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=0)
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        self.capture_column = ttk.Frame(body, width=CAPTURE_COLUMN_WIDTH)
+        self.capture_column.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        self.capture_column.columnconfigure(0, weight=1)
+        self.capture_column.rowconfigure(1, weight=1)
+        self.capture_column.rowconfigure(2, weight=1)
+        self._build_capture_column(self.capture_column)
+
+        self.board_area = ttk.Frame(body)
+        self.board_area.grid(row=0, column=1, sticky="nsew")
+        self.board_area.columnconfigure(0, weight=1)
+        self.board_area.rowconfigure(0, weight=1)
         self._build_table()
         self._build_bottom()
 
-    def _build_detail_top(self) -> None:
+        # 底部：分析按钮 + 状态提示——整页共享一份。
+        self._build_detail_foot()
+
+    # ---------- 左侧截图区（始终显示；两轮上下排列，共享一份快捷键说明） ----------
+    def _build_capture_column(self, parent: Any) -> None:
+        """左侧截图栏：一份快捷键说明 + 上「采集前」、下「采集后」两个截图区。
+
+        位置固定不随任务状态变化：新建任务时左右布局一致，区别仅在右侧有无材料列表。
+        """
+        ttk = self.ttk
+
+        ttk.Label(
+            parent,
+            text="Ctrl + Alt + S 截图一次\nCtrl + Alt + Enter 结束截图",
+            foreground=COLOR_MUTED,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        self._build_capture_zone(parent, task.PHASE_BEFORE, "采集前截图", 1)
+        self._build_capture_zone(parent, task.PHASE_AFTER, "采集后截图", 2)
+
+    def _build_capture_zone(self, parent: Any, phase: str, title: str, row: int) -> None:
+        """构建单个截图区：开始截图/选择文件按钮 + 计数 + 缩略图预览。"""
         tk = self.tk
         ttk = self.ttk
-        top = ttk.Frame(self.page_detail, padding=(12, 10, 12, 4))
-        top.grid(row=0, column=0, sticky="ew")
-        top.columnconfigure(2, weight=1)
+        zone = ttk.LabelFrame(parent, text=title, padding=8)
+        zone.grid(row=row, column=0, sticky="nsew", pady=(0, 6))
+        zone.columnconfigure(0, weight=1)
+        zone.rowconfigure(2, weight=1)
 
-        back = ttk.Button(top, text="← 返回任务列表", command=self._show_home)
-        back.grid(row=0, column=0, sticky="w", padx=(0, 12))
-        self.summary_var = tk.StringVar(value="")
-        ttk.Label(top, textvariable=self.summary_var, font=("", 11, "bold")).grid(
-            row=0, column=2, sticky="w"
+        btns = ttk.Frame(zone)
+        btns.grid(row=0, column=0, sticky="ew")
+        ttk.Button(btns, text="开始截图", command=lambda: self._start_hotkey_capture(phase)).grid(
+            row=0, column=0, padx=(0, 6)
         )
-        self.legend_var = tk.StringVar(value="增加 +N 绿色   减少 -N 红色   无法比较 橙色")
-        ttk.Label(top, textvariable=self.legend_var, foreground=COLOR_MUTED).grid(
-            row=1, column=0, columnspan=3, sticky="w", pady=(4, 0)
+        ttk.Button(btns, text="选择文件", command=lambda: self._choose_files(phase)).grid(
+            row=0, column=1, padx=(0, 6)
         )
+
+        count_var = tk.StringVar(value="已提交 0 张")
+        setattr(self, f"_{phase}_count_var", count_var)
+        ttk.Label(zone, textvariable=count_var).grid(row=1, column=0, sticky="w", pady=(4, 2))
+
+        # 缩略图容器：每张图一个带「×」删除按钮的小卡片，一行 2 张（× 在正下方）。
+        thumbs = ttk.Frame(zone)
+        thumbs.grid(row=2, column=0, sticky="nsew")
+        thumbs.columnconfigure(0, weight=1)
+        setattr(self, f"_{phase}_thumbs", thumbs)
+        setattr(self, f"_{phase}_thumb_refs", [])
+
+    def _build_detail_foot(self) -> None:
+        """页面底部：分析按钮（未出报告时可用）+ 状态提示——整页共享一份。"""
+        tk = self.tk
+        ttk = self.ttk
+        foot = ttk.Frame(self.page_detail, padding=(12, 8, 12, 12))
+        foot.grid(row=2, column=0, sticky="ew")
+        self.analyze_btn = ttk.Button(foot, text="开始分析并查看差异", command=self._start_analysis)
+        self.analyze_btn.grid(row=0, column=0, padx=(0, 8))
+        self.collect_status_var = tk.StringVar(value="")
+        ttk.Label(foot, textvariable=self.collect_status_var, foreground=COLOR_MUTED).grid(
+            row=0, column=1, sticky="w"
+        )
+
+    def _refresh_collect_area(self) -> None:
+        """刷新采集区：两轮缩略图/计数、分析按钮可用性。"""
+        if not self.current_task:
+            return
+        for phase in (task.PHASE_BEFORE, task.PHASE_AFTER):
+            self._refresh_capture_zone(phase)
+        before_ready = bool(phase_frames(self.current_task, task.PHASE_BEFORE))
+        after_ready = bool(phase_frames(self.current_task, task.PHASE_AFTER))
+        ready = before_ready and after_ready and not has_report(self.current_task) and not self.busy
+        self.analyze_btn.configure(state=self.tk.NORMAL if ready else self.tk.DISABLED)
+        if not before_ready and not after_ready:
+            hint = "请为采集前和采集后各提交至少一张截图"
+        elif not (before_ready and after_ready):
+            hint = "还需提交另一轮截图后即可开始分析"
+        elif has_report(self.current_task):
+            hint = "已生成报告，截图区已锁定；如需改动请到看板重新分析"
+        else:
+            hint = "两轮截图已就绪，可开始分析"
+        self.collect_status_var.set(hint)
+
+    def _refresh_capture_zone(self, phase: str) -> None:
+        """重建某一采集区的缩略图卡片（每张图带「×」删除按钮）。"""
+        if not self.current_task:
+            return
+        container = getattr(self, f"_{phase}_thumbs", None)
+        if container is None:
+            return
+        for child in container.winfo_children():
+            child.destroy()
+        refs: list[Any] = []
+        frames = phase_frames(self.current_task, phase)
+        for index, path in enumerate(frames):
+            # 删除按钮放在缩略图正下方，卡片之间只留 1px 间隙，节省横向空间。
+            card = self.ttk.Frame(container, padding=1)
+            card.grid(row=index // 2, column=index % 2, sticky="nw", padx=1, pady=1)
+            thumb = self._thumbnail(path)
+            label = (
+                self.ttk.Label(card, image=thumb, cursor="hand2")
+                if thumb is not None
+                else self.ttk.Label(card, text=os.path.basename(path), cursor="hand2")
+            )
+            if thumb is not None:
+                refs.append(thumb)
+            label.grid(row=0, column=0)
+            label.bind("<Button-1>", lambda _e, p=path: self._open_image_viewer(p))
+            self.ttk.Button(
+                card,
+                text="×",
+                width=2,
+                command=lambda p=path, ph=phase: self._delete_screenshot(ph, p),
+            ).grid(row=1, column=0)
+        setattr(self, f"_{phase}_thumb_refs", refs)
+        count_var = getattr(self, f"_{phase}_count_var", None)
+        if count_var is not None:
+            count_var.set(f"已提交 {len(frames)} 张")
+
+    def _thumbnail(self, path: str) -> Any:
+        """从图片生成 96x72 缩略图 PhotoImage；失败返回 None。"""
+        if not self.has_pil:
+            return None
+        try:
+            img = self._image.open(path).convert("RGB")
+            img.thumbnail((96, 72), getattr(self._image, "LANCZOS", 3))
+            return self._imagetk.PhotoImage(img)
+        except Exception:
+            return None
+
+    def _open_image_viewer(self, path: str) -> None:
+        """点击缩略图：在屏幕中央打开可缩放/拖拽的图片查看窗口。"""
+        if not self.has_pil or not os.path.isfile(path):
+            self.collect_status_var.set("无法打开该截图预览")
+            return
+        try:
+            ImageViewer(self.root, path, title=os.path.basename(path))
+        except Exception as exc:
+            self.collect_status_var.set(f"打开截图预览失败：{exc}")
+
+    def _start_hotkey_capture(self, phase: str) -> None:
+        """启动快捷键截图子进程并自动最小化窗口；结束自动恢复并刷新。"""
+        if not self.current_task:
+            return
+        if has_report(self.current_task):
+            self.collect_status_var.set("已生成报告的任务不可再增删截图")
+            return
+        if phase in getattr(self, "capture_procs", {}):
+            proc = self.capture_procs[phase]
+            if proc is not None and proc.poll() is None:
+                self.collect_status_var.set("该轮截图正在进行中，请按 Ctrl+Alt+Enter 结束后再重试")
+                return
+        kind = "capture_before" if phase == task.PHASE_BEFORE else "capture_after"
+        try:
+            proc = start_process(kind, self.current_task)
+        except (OSError, ValueError) as exc:
+            self.collect_status_var.set(f"启动截图失败：{exc}")
+            return
+        self.capture_procs[phase] = proc
+        self._minimize_window()
+        label = "采集前" if phase == task.PHASE_BEFORE else "采集后"
+        self.collect_status_var.set(f"{label}截图已开始，窗口已最小化；Ctrl+Alt+S 截图，Ctrl+Alt+Enter 结束")
+        threading.Thread(
+            target=pump_process,
+            args=(proc, f"{label}截图", self.output, capture_done_token(phase)),
+            daemon=True,
+        ).start()
+
+    def _minimize_window(self) -> None:
+        try:
+            self.root.iconify()
+        except Exception:
+            pass
+
+    def _restore_window(self) -> None:
+        try:
+            self.root.deiconify()
+            self.root.lift()
+        except Exception:
+            pass
+
+    def _choose_files(self, phase: str) -> None:
+        """选择本地图片导入为截图帧。"""
+        if not self.current_task:
+            return
+        if has_report(self.current_task):
+            self.collect_status_var.set("已生成报告的任务不可再增删截图")
+            return
+        from tkinter import filedialog
+
+        paths = filedialog.askopenfilenames(
+            title="选择截图文件（可多选）",
+            filetypes=[("图片文件", "*.png *.jpg *.jpeg *.bmp *.webp"), ("所有文件", "*.*")],
+        )
+        if not paths:
+            return
+        result = import_image_files(self.current_task, phase, list(paths))
+        if result["ok"]:
+            self.collect_status_var.set(f"已导入 {len(result['imported'])} 张截图")
+        else:
+            errors = result.get("errors", [])
+            self.collect_status_var.set("导入失败：" + "；".join(str(e) for e in errors))
+        self._refresh_capture_zone(phase)
+        self._refresh_collect_area()
+
+    def _delete_screenshot(self, phase: str, path: str) -> None:
+        """删除单张已提交截图（仅限未生成报告的任务）。"""
+        if not self.current_task:
+            return
+        if has_report(self.current_task):
+            self.collect_status_var.set("已生成报告的任务不可增删截图；如需改动请到看板重新分析")
+            return
+        if remove_phase_frame(self.current_task, phase, path):
+            self.collect_status_var.set("已删除 1 张截图")
+        else:
+            self.collect_status_var.set("删除失败：文件不存在或路径非法")
+        self._refresh_capture_zone(phase)
+        self._refresh_collect_area()
+
+    def _start_analysis(self) -> None:
+        """两轮截图就绪后开始分析；清除旧确认，分析完成在看板区展示。"""
+        if not self.current_task:
+            return
+        if not (phase_frames(self.current_task, task.PHASE_BEFORE) and phase_frames(self.current_task, task.PHASE_AFTER)):
+            self.collect_status_var.set("采集前和采集后都需至少一张截图才能分析")
+            return
+        run_state.clear_confirmation(self.current_task)
+        self._run_kind("分析截图", "analyze", self.current_task)
+
+    def _build_detail_top(self) -> None:
+        """整页共享的顶部栏：返回 / 任务名 / 摘要 / 图例。"""
+        ttk = self.ttk
+        top = ttk.Frame(self.page_detail, padding=(12, 8, 12, 2))
+        top.grid(row=0, column=0, sticky="ew")
+
+        back = ttk.Button(top, text="← 返回", command=self._show_home)
+        back.grid(row=0, column=0, sticky="w")
 
     def _build_table(self) -> None:
         tk = self.tk
         ttk = self.ttk
-        frame = ttk.Frame(self.page_detail, padding=(12, 6, 12, 0))
-        frame.grid(row=1, column=0, sticky="nsew")
+        frame = ttk.Frame(self.board_area, padding=(12, 6, 12, 0))
+        frame.grid(row=0, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+
+        # 材料列表正上方：矿/花本次净变化汇总（仅统计有可靠 delta 的行）。
+        self.category_var = tk.StringVar(value="")
+        ttk.Label(frame, textvariable=self.category_var, font=("", 11, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 4)
+        )
 
         # 行高大于图标尺寸，图标上下留白、完整可见。
         style = ttk.Style()
@@ -784,12 +1392,12 @@ class DesktopApp:
         self.tree.heading("after", text="采集后")
         self.tree.heading("delta", text="变化")
         self.tree.heading("status", text="状态")
-        # 核心数据列加宽且随窗口伸展；材料列收窄，状态列固定。
-        self.tree.column("#0", width=150, stretch=False)
-        self.tree.column("before", width=180, anchor="center", stretch=True)
-        self.tree.column("after", width=180, anchor="center", stretch=True)
-        self.tree.column("delta", width=140, anchor="center", stretch=True)
-        self.tree.column("status", width=120, anchor="center")
+        # 左侧截图区固定占用，材料表在约 540px 内分配：前四列可伸展，状态列固定保证可见。
+        self.tree.column("#0", width=110, stretch=True)
+        self.tree.column("before", width=95, anchor="center", stretch=True)
+        self.tree.column("after", width=95, anchor="center", stretch=True)
+        self.tree.column("delta", width=85, anchor="center", stretch=True)
+        self.tree.column("status", width=90, anchor="center", stretch=False)
 
         self.tree.tag_configure("increase", foreground=COLOR_INCREASE)
         self.tree.tag_configure("decrease", foreground=COLOR_DECREASE)
@@ -797,8 +1405,8 @@ class DesktopApp:
 
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
+        self.tree.grid(row=1, column=0, sticky="nsew")
+        scroll.grid(row=1, column=1, sticky="ns")
         self.tree.bind("<<TreeviewSelect>>", self._on_row_selected)
         # 双击 before/after 单元格就地编辑数字；变化列只读，由程序结算。
         self.tree.bind("<Double-Button-1>", self._on_cell_double_click)
@@ -806,8 +1414,8 @@ class DesktopApp:
     def _build_bottom(self) -> None:
         tk = self.tk
         ttk = self.ttk
-        bottom = ttk.Frame(self.page_detail, padding=(12, 8, 12, 12))
-        bottom.grid(row=2, column=0, sticky="ew")
+        bottom = ttk.Frame(self.board_area, padding=(12, 8, 12, 12))
+        bottom.grid(row=1, column=0, sticky="ew")
         bottom.columnconfigure(6, weight=1)
 
         self.delete_btn = ttk.Button(bottom, text="删除误识别", command=self._delete_material, state="disabled")
@@ -843,7 +1451,6 @@ class DesktopApp:
                     row["status_label"],
                     net,
                     row["started_at"],
-                    row["finished_at"],
                     row["description"],
                 ),
                 tags=(tag,) if tag else (),
@@ -864,13 +1471,13 @@ class DesktopApp:
     def _update_home_buttons(self) -> None:
         row = self._selected_task_row()
         busy = self.busy
-        self.view_btn.configure(state=self.tk.NORMAL if row and row["can_view"] and not busy else self.tk.DISABLED)
+        self.view_btn.configure(state=self.tk.NORMAL if row and not busy else self.tk.DISABLED)
         self.delete_btn_home.configure(state=self.tk.NORMAL if row and not busy else self.tk.DISABLED)
         self.delete_all_btn.configure(state=self.tk.NORMAL if not busy else self.tk.DISABLED)
 
     def _view_selected(self) -> None:
         row = self._selected_task_row()
-        if row and row["can_view"]:
+        if row:
             self._show_detail(row["task_id"])
 
     # ---------- 主页单元格双击：改名/改备注 ----------
@@ -878,7 +1485,7 @@ class DesktopApp:
         if self.task_tree.identify_region(event.x, event.y) != "cell":
             return
         column = self.task_tree.identify_column(event.x)
-        field = {"#0": "name", "#5": "description"}.get(column)
+        field = {"#0": "name", "#4": "description"}.get(column)
         if field is None:
             return
         iid = self.task_tree.identify_row(event.y)
@@ -939,15 +1546,16 @@ class DesktopApp:
 
     def _show_empty(self, message: str) -> None:
         self.board = None
+        self.category_var.set("")
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         self.tree.insert("", "end", text=message)
-        self.summary_var.set("")
         self.delete_btn.configure(state="disabled")
 
     def _render_board(self) -> None:
         assert self.board is not None
         rows = self.board["rows"]
+        self.category_var.set(format_category_summary(category_net_totals(rows)))
         for iid in self.tree.get_children():
             self.tree.delete(iid)
 
@@ -979,13 +1587,6 @@ class DesktopApp:
                 tags=(tag,),
             )
 
-        summary = (
-            f"变化 {self.board['changed_count']} 项 · 无法比较 {self.board['unmatched_count']} 项"
-            f" · 待复核 {self.board['review_count']} 项"
-        )
-        if self.board["corrected_count"]:
-            summary += f" · 已修正 {self.board['corrected_count']} 项"
-        self.summary_var.set(summary)
         self.delete_btn.configure(state="disabled")
         self.status_var.set(
             "数据来自" + ("用户修正后的最终结果" if self.board["source"] == "report_data" else "原始识别结果")
@@ -1132,7 +1733,7 @@ class DesktopApp:
         if desired is None:
             return
         before, after = desired
-        material_ids = sorted(self._known_material_ids())
+        material_ids = sorted(self._known_material_ids(), key=inventory_order.sort_key)
         if not material_ids:
             self.status_var.set("没有可补录的材料（模板目录为空）")
             return
@@ -1190,7 +1791,7 @@ class DesktopApp:
         if self.board:
             ids.update(self.board["desired_before"])
             ids.update(self.board["desired_after"])
-        return {item for item in ids if item}
+        return {item for item in ids if item and not excluded_materials.is_excluded(item)}
 
     def _save_edits(self) -> None:
         """核对完成后确认：有修正先落盘，再写入最终确认；无修正视为核对无误直接确认。"""
@@ -1238,16 +1839,39 @@ class DesktopApp:
                 item = self.output.get_nowait()
             except queue.Empty:
                 break
+            capture_phase = is_capture_done(item)
+            if capture_phase is not None:
+                # 一轮快捷键截图结束：恢复窗口、刷新该轮缩略图与主页列表。
+                self.capture_procs.pop(capture_phase, None)
+                self._restore_window()
+                if self.current_task:
+                    self._refresh_capture_zone(capture_phase)
+                    self._refresh_collect_area()
+                self._refresh_task_list()
+                label = "采集前" if capture_phase == task.PHASE_BEFORE else "采集后"
+                self._append_status(f"{label}截图采集已结束")
+                continue
             if item is DONE:
                 self.proc = None
                 self.proc_task = None
                 self._set_busy(False)
                 self._refresh_task_list()
                 if self.current_task:
+                    # 分析完成：左侧截图区留在原位（已出报告后自动锁定），
+                    # 右侧就地渲染材料差异列表，不再切换页面。
+                    self._refresh_collect_area()
                     self._refresh_board()
                 continue
             self._append_status(str(item))
         self.root.after(100, self._poll)
+
+    def _new_task(self) -> None:
+        """本地新建任务并直接进入其采集区（不启动阻塞子进程）。"""
+        task_id = create_new_task()
+        self.current_task = task_id
+        self._refresh_task_list()
+        self._show_detail(task_id)
+        self._append_status(f"已创建任务 {task_id}，请提交采集前/采集后截图")
 
     def _run_kind(self, label: str, kind: str, task_id: str | None = None) -> None:
         """启动一个长任务子进程；同一时刻只允许一个。"""

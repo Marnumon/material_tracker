@@ -143,6 +143,43 @@ def test_load_board_missing_analysis(tmp_path) -> None:
     assert desktop.load_board("t1", str(tmp_path / "none")) is None
 
 
+def test_load_board_rows_follow_inventory_order(tmp_path) -> None:
+    """看板行按背包顺序从上到下，而非按变化量大小。"""
+    task_id = "t-order"
+    analysis_dir = os.path.join(str(tmp_path), task_id, "analysis")
+    os.makedirs(analysis_dir, exist_ok=True)
+    # 按变化量绝对值从大到小倒序写入，混入名单外材料与改名映射。
+    material_ids = ["紫莲刚玉", "喵喵草", "星霜花", "向阳花", "伞伞菌", "骨片"]
+    before = {"task_id": task_id, "phase": "before", "completeness": "complete", "materials": {}}
+    after = {"task_id": task_id, "phase": "after", "completeness": "complete", "materials": {}}
+    net = []
+    for index, material_id in enumerate(material_ids):
+        before["materials"][material_id] = {
+            "material_id": material_id, "quantity": 100, "stack_count": 1,
+        }
+        after["materials"][material_id] = {
+            "material_id": material_id, "quantity": 100 + (len(material_ids) - index), "stack_count": 1,
+        }
+        net.append({
+            "material_id": material_id,
+            "before": 100,
+            "after": 100 + (len(material_ids) - index),
+            "delta": len(material_ids) - index,
+            "status": "ok",
+            "reason": "",
+        })
+    comparison = {"task_id": task_id, "net": net, "unmatched": [], "completeness": "complete"}
+    _write_envelope(os.path.join(analysis_dir, "before_snapshot.json"), before)
+    _write_envelope(os.path.join(analysis_dir, "after_snapshot.json"), after)
+    _write_envelope(os.path.join(analysis_dir, "comparison.json"), comparison)
+
+    board = desktop.load_board(task_id, analysis_dir, names={"向阳花": "ZZZ 改名"})
+    assert board is not None
+    assert [row["material_id"] for row in board["rows"]] == [
+        "向阳花", "喵喵草", "伞伞菌", "骨片", "紫莲刚玉", "星霜花",
+    ]
+
+
 def test_format_delta_and_color() -> None:
     assert desktop.format_delta({"kind": "changed", "delta": 30}) == "+30"
     assert desktop.format_delta({"kind": "changed", "delta": -5}) == "-5"

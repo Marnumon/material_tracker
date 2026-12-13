@@ -17,7 +17,7 @@ import sys
 from datetime import datetime
 from typing import Any
 
-from inventory import display_names, task
+from inventory import display_names, excluded_materials, task
 from models.schema import SCHEMA_VERSION
 from modules import storage
 
@@ -51,6 +51,7 @@ def _payload(path: str) -> dict[str, Any] | None:
 
 
 def _material_quantities(payload: dict[str, Any]) -> dict[str, int]:
+    """汇总快照数量；展示层排除名单内的材料不计入，原始 JSON 不改。"""
     result: dict[str, int] = {}
     raw = payload.get("materials", {})
     if not isinstance(raw, dict):
@@ -59,6 +60,8 @@ def _material_quantities(payload: dict[str, Any]) -> dict[str, int]:
         if not isinstance(value, dict):
             continue
         material_id = str(value.get("material_id") or key)
+        if excluded_materials.is_excluded(material_id):
+            continue
         result[material_id] = _int(value.get("quantity", 0))
     return result
 
@@ -120,6 +123,9 @@ def _summarize_task(task_id: str, analysis_dir: str) -> dict[str, Any] | None:
         generated_at = _file_timestamp(analysis_dir)
 
     report_path = os.path.join(analysis_dir, "report.html")
+    increased = excluded_materials.filter_rows(comparison.get("increased", []) or [])
+    decreased = excluded_materials.filter_rows(comparison.get("decreased", []) or [])
+    unmatched = excluded_materials.filter_rows(comparison.get("unmatched", []) or [])
     return {
         "task_id": task_id,
         "generated_at": generated_at,
@@ -131,9 +137,8 @@ def _summarize_task(task_id: str, analysis_dir: str) -> dict[str, Any] | None:
         "after_total": after_total,
         "net_delta": after_total - before_total,
         "material_count": len(set(before_materials) | set(after_materials)),
-        "changed_count": len(comparison.get("increased", []) or [])
-        + len(comparison.get("decreased", []) or []),
-        "unmatched_count": len(comparison.get("unmatched", []) or []),
+        "changed_count": len(increased) + len(decreased),
+        "unmatched_count": len(unmatched),
         "correction_count": correction_count,
         "materials": {"before": before_materials, "after": after_materials},
     }
