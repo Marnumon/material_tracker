@@ -2,14 +2,14 @@
   "schema_version": "0.1.0",
   "kind": "history",
   "payload": {
-    "generated_at": "2026-12-12 22:50:20",
+    "generated_at": "2026-12-13 14:25:11",
     "tasks": [
       {
         "task_id": "20261212_165304",
         "generated_at": "2026-12-12 21:42:43",
         "source": "raw",
-        "analysis_dir": "data\\tasks\\20261212_165304\\analysis",
-        "report_path": "data\\tasks\\20261212_165304\\analysis\\report.html",
+        "analysis_dir": "E:\\projects\\python\\material_tracker\\data\\tasks\\20261212_165304\\analysis",
+        "report_path": "E:\\projects\\python\\material_tracker\\data\\tasks\\20261212_165304\\analysis\\report.html",
         "completeness": "needs_review",
         "before_total": 529670,
         "after_total": 582539,
@@ -101,8 +101,8 @@
         "task_id": "20261212_192247",
         "generated_at": "2026-12-12 21:43:15",
         "source": "raw",
-        "analysis_dir": "data\\tasks\\20261212_192247\\analysis",
-        "report_path": "data\\tasks\\20261212_192247\\analysis\\report.html",
+        "analysis_dir": "E:\\projects\\python\\material_tracker\\data\\tasks\\20261212_192247\\analysis",
+        "report_path": "E:\\projects\\python\\material_tracker\\data\\tasks\\20261212_192247\\analysis\\report.html",
         "completeness": "needs_review",
         "before_total": 563950,
         "after_total": 602478,
@@ -201,8 +201,8 @@
         "task_id": "20261212_195855",
         "generated_at": "2026-12-12 21:44:33",
         "source": "raw",
-        "analysis_dir": "data\\tasks\\20261212_195855\\analysis",
-        "report_path": "data\\tasks\\20261212_195855\\analysis\\report.html",
+        "analysis_dir": "E:\\projects\\python\\material_tracker\\data\\tasks\\20261212_195855\\analysis",
+        "report_path": "E:\\projects\\python\\material_tracker\\data\\tasks\\20261212_195855\\analysis\\report.html",
         "completeness": "needs_review",
         "before_total": 633363,
         "after_total": 413064,
@@ -292,6 +292,25 @@
             "魔菇": 11697,
             "黄石榴石": 119258
           }
+        }
+      },
+      {
+        "task_id": "20261213_105748",
+        "generated_at": "2026-12-13 14:25:11",
+        "source": "report_data",
+        "analysis_dir": "E:\\projects\\python\\material_tracker\\data\\tasks\\20261213_105748\\analysis",
+        "report_path": "E:\\projects\\python\\material_tracker\\data\\tasks\\20261213_105748\\analysis\\report.html",
+        "completeness": "incomplete",
+        "before_total": 0,
+        "after_total": 0,
+        "net_delta": 0,
+        "material_count": 0,
+        "changed_count": 0,
+        "unmatched_count": 0,
+        "correction_count": 0,
+        "materials": {
+          "before": {},
+          "after": {}
         }
       }
     ],

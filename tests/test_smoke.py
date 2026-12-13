@@ -2,6 +2,7 @@
 
 
 def test_modules_importable() -> None:
+    from inventory import task_labels, task_meta  # noqa: F401
     from modules import capture, comparator, storage  # noqa: F401
 
 

@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 FRAME_PATH = os.path.join("data", "frames", "frame_001.png")
-TEMPLATES_DIR = "templates"
+TEMPLATES_DIR = os.path.join("resources", "templates")
 VIS_PATH = os.path.join("data", "debug_match_vis.png")
 LOG_PATH = "output_log.txt"  # 新增日志文件
 

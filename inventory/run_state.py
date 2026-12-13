@@ -98,6 +98,8 @@ def initial_state(
         "running_pid": None,
         "heartbeat_at": None,
         "resume_count": 0,
+        # 用户对材料差异核对并保存修正后写入；是「完成」判定的第三个条件。
+        "confirmed_at": None,
     }
 
 
@@ -149,6 +151,41 @@ def clear_running(task_id: str) -> None:
         running_pid=None,
         heartbeat_at=None,
     )
+
+
+def mark_confirmed(task_id: str, message: str = "用户已核对并确认最终结果") -> dict[str, Any]:
+    """标记用户已对分析结果做最终确认（写入确认时间，更新状态为 done）。
+
+    调用方应先保存修正产物，再调用本函数；本函数只记录确认事实，
+    不改动任何识别证据。重复确认会刷新确认时间。
+    """
+    return set_status(task_id, STATUS_DONE, message, confirmed_at=_now())
+
+
+def clear_confirmation(task_id: str, message: str = "重新分析，等待用户核对确认") -> dict[str, Any] | None:
+    """清除确认标记（重新分析时调用），使任务回到「进行中」。
+
+    没有状态文件时返回 None，不凭空创建。
+    """
+    state = load(task_id)
+    if state is None:
+        return None
+    return set_status(
+        task_id,
+        STATUS_ANALYZING,
+        message,
+        confirmed_at=None,
+        running_pid=None,
+        heartbeat_at=None,
+    )
+
+
+def is_confirmed(state: dict[str, Any] | None) -> bool:
+    """状态里是否存在有效的用户最终确认时间。"""
+    if not isinstance(state, dict):
+        return False
+    value = state.get("confirmed_at")
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _pid_alive(pid: int) -> bool:

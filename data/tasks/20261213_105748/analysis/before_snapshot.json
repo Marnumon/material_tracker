@@ -1,0 +1,15 @@
+{
+  "schema_version": "0.1.0",
+  "kind": "snapshot",
+  "payload": {
+    "task_id": "20261213_105748",
+    "phase": "before",
+    "materials": {},
+    "completeness": "incomplete",
+    "observation_ids": [],
+    "ignored_stack_count": 0,
+    "failure_reason": "before 轮次目录无 frame_*.png，无法构建快照",
+    "resolution_notes": [],
+    "ignored_count": 0
+  }
+}

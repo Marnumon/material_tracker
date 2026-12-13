@@ -1,7 +1,7 @@
 """阶段 3：材料身份识别（图标模板匹配）。
 
 约定：
-- material_id 直接使用 ``templates/`` 下模板文件的中文文件名（不含扩展名）：
+- material_id 直接使用 ``resources/templates/`` 下模板文件的中文文件名（不含扩展名）：
   用户已确认该命名由本人维护，作为稳定材料 id。
 - 身份不由 OCR 文字决定；OCR 只负责数量条文字。这里只做图像匹配。
 - 模板库已覆盖全部采集物：分数低于 review 阈值的卡片判为 not_material
@@ -92,7 +92,7 @@ class IdentityRecognizer:
 
     def __init__(
         self,
-        templates_dir: str = "templates",
+        templates_dir: str = os.path.join("resources", "templates"),
         templates: list[tuple[str, np.ndarray]] | None = None,
         scores: tuple[float, float] = (_SCORE_OK, _SCORE_REVIEW),
         margin: float = _MARGIN_OK,

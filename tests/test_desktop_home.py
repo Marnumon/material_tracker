@@ -1,0 +1,156 @@
+"""任务面板（主页）纯逻辑测试：两态判定、行聚合、命令生成、确认、删除安全。"""
+
+from __future__ import annotations
+
+import os
+
+import desktop
+from inventory import run_state, task
+
+
+def _confirmed(state: dict[str, object] | None = None) -> dict[str, object]:
+    base = dict(state or {})
+    base["confirmed_at"] = "2026-12-13T14:00:00"
+    return base
+
+
+def test_infer_task_status_requires_three_conditions_and_confirmation() -> None:
+    # 缺任一证据或没有用户确认，都是进行中。
+    assert desktop.infer_task_status(_confirmed(), True, True, True) == desktop.STATUS_DONE
+    assert desktop.infer_task_status(_confirmed(), False, True, True) == desktop.STATUS_RUNNING
+    assert desktop.infer_task_status(_confirmed(), True, False, True) == desktop.STATUS_RUNNING
+    assert desktop.infer_task_status(_confirmed(), True, True, False) == desktop.STATUS_RUNNING
+    # 没有确认标记（即使 done 状态 + 三项齐全）仍是进行中：历史任务需重新核对确认。
+    assert desktop.infer_task_status({"status": "done"}, True, True, True) == desktop.STATUS_RUNNING
+    assert desktop.infer_task_status(None, True, True, True) == desktop.STATUS_RUNNING
+    assert desktop.infer_task_status(None, False, False, False) == desktop.STATUS_RUNNING
+
+
+def test_status_labels_are_two_chinese_states() -> None:
+    assert desktop.STATUS_LABELS == {"done": "完成", "running": "进行中"}
+
+
+def test_format_net_delta() -> None:
+    assert desktop.format_net_delta(1000000) == "+1.000.000"
+    assert desktop.format_net_delta(-220299) == "-220.299"
+    assert desktop.format_net_delta(0) == "0"
+    assert desktop.format_net_delta(None) == "—"
+    assert desktop.format_net_delta(True) == "—"
+
+
+def test_task_start_and_finish_time() -> None:
+    assert desktop.task_start_time("20261213_133312") == "12-13 13:33"
+    assert desktop.task_start_time("t1", {"created_at": "2026-01-02T03:04:05"}) == "01-02 03:04"
+    assert desktop.task_finish_time("20261213_133312", desktop.STATUS_RUNNING) == ""
+    assert desktop.task_finish_time(
+        "t1", desktop.STATUS_DONE, {"confirmed_at": "2026-01-02T03:04:05"}
+    ) == "01-02 03:04"
+    # 完成态但没有确认时间，不臆造完成时间。
+    assert desktop.task_finish_time("t1", desktop.STATUS_DONE, {"updated_at": "2026-01-02T03:04:05"}) == ""
+
+
+def test_scan_task_ids_includes_unanalyzed(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
+    (tmp_path / "20261213_111111").mkdir()
+    (tmp_path / "20261213_222222").mkdir()
+    (tmp_path / "bad.name").mkdir()  # 含点号，非法 id 被忽略
+    assert desktop.scan_task_ids(str(tmp_path)) == ["20261213_222222", "20261213_111111"]
+
+
+def test_build_task_rows_merges_status_labels_notes(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
+    (tmp_path / "t_done").mkdir()
+    (tmp_path / "t_todo").mkdir()
+    summaries = [
+        {"task_id": "t_done", "net_delta": 5000, "report_path": "/x/report.html"},
+    ]
+
+    def frames(task_id: str, phase: str) -> bool:
+        return task_id == "t_done"
+
+    rows = desktop.build_task_rows(
+        str(tmp_path),
+        summaries=summaries,
+        labels={"t_done": "雪地测试"},
+        notes={"t_todo": "待核对"},
+        state_loader=lambda tid: _confirmed() if tid == "t_done" else {"status": "waiting_after"},
+        has_frames=frames,
+    )
+    by_id = {row["task_id"]: row for row in rows}
+    assert by_id["t_done"]["status"] == desktop.STATUS_DONE
+    assert by_id["t_done"]["name"] == "雪地测试"
+    assert by_id["t_done"]["net_delta"] == 5000
+    assert by_id["t_done"]["can_view"] is True
+    # 未确认任务：即使有报告也是进行中。
+    assert by_id["t_todo"]["status"] == desktop.STATUS_RUNNING
+    assert by_id["t_todo"]["description"] == "待核对"
+
+
+def test_build_task_rows_time_label_has_no_net_delta(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
+    (tmp_path / "20261213_133312").mkdir()
+    rows = desktop.build_task_rows(
+        str(tmp_path),
+        summaries=[{"task_id": "20261213_133312", "net_delta": 52869}],
+        labels={},
+        notes={},
+        state_loader=lambda tid: None,
+        has_frames=lambda tid, phase: False,
+    )
+    assert rows[0]["name"] == "12-13 13:33"
+
+
+def test_build_command_variants() -> None:
+    assert "--restart" in desktop.build_command("new")
+    assert "--phase" in desktop.build_command("capture_before", "t1")
+    assert "before" in desktop.build_command("capture_before", "t1")
+    assert "after" in desktop.build_command("capture_after", None)
+    assert desktop.build_command("analyze", "t1")[1].endswith("analyze.py")
+
+
+def test_build_command_rejects_unknown_kind() -> None:
+    try:
+        desktop.build_command("unknown")
+    except ValueError:
+        return
+    raise AssertionError("未知动作应报错")
+
+
+def test_mark_confirmed_and_clear(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
+    run_state.set_status("t1", run_state.STATUS_REPORT_READY, "报告已生成")
+    assert not run_state.is_confirmed(run_state.load("t1"))
+
+    run_state.mark_confirmed("t1")
+    state = run_state.load("t1")
+    assert state is not None
+    assert run_state.is_confirmed(state)
+    assert state["status"] == run_state.STATUS_DONE
+
+    run_state.clear_confirmation("t1")
+    state = run_state.load("t1")
+    assert state is not None
+    assert not run_state.is_confirmed(state)
+    assert state["status"] == run_state.STATUS_ANALYZING
+
+
+def test_clear_confirmation_without_state_is_noop(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
+    assert run_state.clear_confirmation("missing") is None
+
+
+def test_remove_task_dir_rejects_illegal_id(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    assert desktop.DesktopApp._remove_task_dir("../outside") is False
+    assert outside.exists()  # 未被删除
+
+
+def test_remove_task_dir_deletes_real_dir(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
+    d = tmp_path / "t1"
+    d.mkdir()
+    (d / "frame_001.png").write_bytes(b"x")
+    assert desktop.DesktopApp._remove_task_dir("t1") is True
+    assert not d.exists()

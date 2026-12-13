@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def run(path: str, identity: IdentityRecognizer, quantity: QuantityRecognizer):
 
 
 def main() -> None:
-    identity = IdentityRecognizer("templates")
+    identity = IdentityRecognizer(os.path.join("resources", "templates"))
     quantity = QuantityRecognizer()
     all_rows = {}
     for path in FRAMES:

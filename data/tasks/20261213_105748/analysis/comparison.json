@@ -1,0 +1,13 @@
+{
+  "schema_version": "0.1.0",
+  "kind": "comparison_result",
+  "payload": {
+    "task_id": "20261213_105748",
+    "increased": [],
+    "decreased": [],
+    "net": [],
+    "unmatched": [],
+    "completeness": "incomplete",
+    "failure_reason": "快照不完整，未计算差值（缺口不能当作 0）"
+  }
+}
