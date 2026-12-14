@@ -11,7 +11,7 @@ corrections.json（原始识别 JSON 与截图一律不动），不会自动确�
 点「确认全部」、或双击状态列，才会写入 material_confirmations.json。
 底部按钮在分析前为「开始分析」，出报告后变「重新分析」，重跑会清空旧修正与旧确认。
 
-业务能力仍由 run.py / main.py / analyze.py / report_editor.py 提供，
+业务能力仍由 run.py / main.py / analyze.py 提供，
 本模块只负责任务面板、看板渲染与编辑交互。
 
 用法：
@@ -31,12 +31,10 @@ import subprocess
 import sys
 import threading
 import traceback
-import webbrowser
-from pathlib import Path
 from typing import Any, Callable, Iterable
 
 import history
-import report_editor
+import report_data
 from inventory import (
     corrections,
     display_names,
@@ -92,13 +90,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def paths_for_task(task_id: str) -> dict[str, str]:
-    """返回某任务的分析目录、报告路径与历史页路径。"""
+    """返回某任务的分析目录（html 报告/历史页已移除，不再返回其路径）。"""
     analysis_dir = os.path.join(task.task_directory(task_id), "analysis")
-    return {
-        "analysis_dir": analysis_dir,
-        "report": os.path.join(analysis_dir, "report.html"),
-        "history": os.path.join(PROJECT_ROOT, history.DEFAULT_OUTPUT_DIR, "report.html"),
-    }
+    return {"analysis_dir": analysis_dir}
 
 
 def material_icon_path(material_id: str, project_root: str | None = None) -> str:
@@ -309,8 +303,8 @@ def build_task_rows(
     for task_id in scan_task_ids(root):
         summary = summary_map.get(task_id, {})
         state = load_state(task_id)
-        report_path = os.path.join(task.task_directory(task_id), "analysis", "report.html")
-        has_report = bool(summary.get("report_path")) or os.path.isfile(report_path)
+        analysis_dir = os.path.join(task.task_directory(task_id), "analysis")
+        has_report = os.path.isfile(os.path.join(analysis_dir, "comparison.json"))
         has_before = check_frames(task_id, task.PHASE_BEFORE)
         has_after = check_frames(task_id, task.PHASE_AFTER)
         # 材料全部「已确认」即可判完成；有报告但没有看板数据时视为未确认。
@@ -396,8 +390,13 @@ def is_capture_done(item: Any) -> str | None:
 
 
 def has_report(task_id: str) -> bool:
-    """任务是否已生成分析报告：决定右侧材料区是否渲染、截图区是否锁定。"""
-    return os.path.isfile(paths_for_task(task_id)["report"])
+    """任务是否已完成分析：以 comparison.json（核心分析产物）是否存在判定。
+
+    html 报告已移除，不再以 report.html 作为判据；comparison.json 才是分析
+    真正的核心产物，决定右侧材料区是否渲染、截图区是否锁定。
+    """
+    analysis_dir = paths_for_task(task_id)["analysis_dir"]
+    return os.path.isfile(os.path.join(analysis_dir, "comparison.json"))
 
 
 def detail_mode(task_id: str) -> str:
@@ -406,7 +405,7 @@ def detail_mode(task_id: str) -> str:
 
 
 def analysis_button_spec(task_id: str, busy: bool = False) -> dict[str, Any]:
-    """详情页分析按钮文案/可用性/提示：未出报告为「开始分析」，已出报告为「重新分析」。
+    """详情页分析按钮文案/可用性：未出报告为「开始分析」，已出报告为「重新分析」。
 
     有报告时按钮仍可点，用户无需回到看板或菜单即可用同一批截图重跑分析。
     busy 是后台任务占用标记，与截图是否就绪分开判定。
@@ -414,20 +413,9 @@ def analysis_button_spec(task_id: str, busy: bool = False) -> dict[str, Any]:
     before_ready = bool(phase_frames(task_id, task.PHASE_BEFORE))
     after_ready = bool(phase_frames(task_id, task.PHASE_AFTER))
     reanalyze = has_report(task_id)
-    if busy:
-        hint = "正在分析，请稍候"
-    elif not before_ready and not after_ready:
-        hint = "请为采集前和采集后各提交至少一张截图"
-    elif not (before_ready and after_ready):
-        hint = "还需提交另一轮截图后即可开始分析"
-    elif reanalyze:
-        hint = "已有分析结果；点「重新分析」会覆盖当前结果与此前修正"
-    else:
-        hint = "两轮截图已就绪，可开始分析"
     return {
         "text": "重新分析" if reanalyze else "开始分析",
         "enabled": before_ready and after_ready and not busy,
-        "hint": hint,
     }
 
 
@@ -738,9 +726,9 @@ def save_board_edits(
     desired_after: dict[str, dict[str, int]],
     note: str = "桌面看板修正",
 ) -> dict[str, Any]:
-    """保存看板编辑：复用编辑页的求差逻辑，只写修正和派生产物。"""
+    """保存看板编辑：只写 corrections 与 report_data，原始证据不动。"""
     analysis_dir = paths_for_task(task_id)["analysis_dir"]
-    return report_editor.save_edited_report(
+    return report_data.save_board_edits(
         task_id, analysis_dir, desired_before, desired_after, note
     )
 
@@ -765,7 +753,7 @@ def status_text(task_id: str | None = None) -> str:
     """生成可显示的任务状态摘要；没有任务时给出明确提示。"""
     current = task_id or task.read_current_task_id()
     if not current:
-        return "当前没有任务；请先从「任务」菜单开始采集或一键流程。"
+        return "当前没有任务；请先在任务面板新建任务。"
 
     lines = [f"任务：{current}"]
     state = run_state.load(current)
@@ -781,18 +769,8 @@ def status_text(task_id: str | None = None) -> str:
         manifest_path = os.path.join(task_dir, phase, manifest.MANIFEST_NAME)
         lines.append(f"{phase.upper()} manifest：{'有' if os.path.isfile(manifest_path) else '无'}")
 
-    paths = paths_for_task(current)
-    lines.append(f"报告：{'有' if os.path.isfile(paths['report']) else '无'}")
+    lines.append(f"分析结果：{'有' if has_report(current) else '无'}")
     return "\n".join(lines)
-
-
-def open_in_browser(path: str) -> bool:
-    """用系统浏览器打开本地 HTML；文件不存在时返回 False。"""
-    target = os.path.abspath(path)
-    if not os.path.isfile(target):
-        return False
-    webbrowser.open(Path(target).as_uri())
-    return True
 
 
 class QueueWriter:
@@ -1055,7 +1033,6 @@ class DesktopApp:
 
         self.output: "queue.Queue[Any]" = queue.Queue()
         self.busy = False
-        self.menu_busy_items: list[Any] = []
         self.icons: dict[str, Any] = {}
         self.has_pil = False
         try:
@@ -1086,7 +1063,6 @@ class DesktopApp:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
 
-        self._build_menu()
         self._build_home()
         self._build_detail()
 
@@ -1110,25 +1086,6 @@ class DesktopApp:
         else:
             self._show_empty("提交采集前/采集后截图并分析后，这里显示材料差异")
         self.page_detail.tkraise()
-
-    # ---------- 构建：菜单 ----------
-    def _build_menu(self) -> None:
-        tk = self.tk
-        menubar = tk.Menu(self.root)
-
-        task_menu = tk.Menu(menubar, tearoff=0)
-        task_menu.add_command(label="新建任务", command=self._new_task)
-        task_menu.add_command(label="重新分析当前任务", command=self._analyze)
-        menubar.add_cascade(label="任务", menu=task_menu)
-        self.task_menu = task_menu
-
-        view_menu = tk.Menu(menubar, tearoff=0)
-        view_menu.add_command(label="返回任务列表", command=self._show_home)
-        view_menu.add_command(label="打开 HTML 报告", command=self._open_report)
-        view_menu.add_command(label="打开历史趋势页", command=lambda: self._open_path("history"))
-        menubar.add_cascade(label="视图", menu=view_menu)
-
-        self.root.configure(menu=menubar)
 
     # ---------- 构建：主页任务面板 ----------
     def _build_home(self) -> None:
@@ -1176,11 +1133,6 @@ class DesktopApp:
         self.task_tree.bind("<<TreeviewSelect>>", self._on_task_row_selected)
         self.task_tree.bind("<Double-Button-1>", self._on_home_cell_double)
 
-        self.home_status_var = tk.StringVar(value="就绪")
-        ttk.Label(page, textvariable=self.home_status_var, foreground=COLOR_MUTED).grid(
-            row=2, column=0, sticky="w", padx=(18, 12), pady=(2, 10)
-        )
-
     # ---------- 构建：详情页（左截图 + 右材料列表） ----------
     def _build_detail(self) -> None:
         ttk = self.ttk
@@ -1215,7 +1167,7 @@ class DesktopApp:
         self._build_table()
         self._build_bottom()
 
-        # 底部：分析按钮 + 状态提示——整页共享一份。
+        # 底部：分析按钮——整页共享一份。
         self._build_detail_foot()
 
     # ---------- 左侧截图区（始终显示；两轮上下排列，共享一份快捷键说明） ----------
@@ -1266,17 +1218,12 @@ class DesktopApp:
         setattr(self, f"_{phase}_thumb_refs", [])
 
     def _build_detail_foot(self) -> None:
-        """页面底部：分析按钮（未出报告时可用）+ 状态提示——整页共享一份。"""
-        tk = self.tk
+        """页面底部：分析按钮（未出报告时可用）——整页共享一份。"""
         ttk = self.ttk
         foot = ttk.Frame(self.page_detail, padding=(12, 8, 12, 12))
         foot.grid(row=2, column=0, sticky="ew")
         self.analyze_btn = ttk.Button(foot, text="开始分析", command=self._start_analysis)
         self.analyze_btn.grid(row=0, column=0, padx=(0, 8))
-        self.collect_status_var = tk.StringVar(value="")
-        ttk.Label(foot, textvariable=self.collect_status_var, foreground=COLOR_MUTED).grid(
-            row=0, column=1, sticky="w"
-        )
 
     def _refresh_collect_area(self) -> None:
         """刷新采集区：两轮缩略图/计数、分析按钮文案与可用性。"""
@@ -1289,7 +1236,6 @@ class DesktopApp:
             text=spec["text"],
             state=self.tk.NORMAL if spec["enabled"] else self.tk.DISABLED,
         )
-        self.collect_status_var.set(spec["hint"])
 
     def _refresh_capture_zone(self, phase: str) -> None:
         """重建某一采集区的缩略图卡片（每张图带「×」删除按钮）。"""
@@ -1341,35 +1287,30 @@ class DesktopApp:
     def _open_image_viewer(self, path: str) -> None:
         """点击缩略图：在屏幕中央打开可缩放/拖拽的图片查看窗口。"""
         if not self.has_pil or not os.path.isfile(path):
-            self.collect_status_var.set("无法打开该截图预览")
             return
         try:
             ImageViewer(self.root, path, title=os.path.basename(path))
-        except Exception as exc:
-            self.collect_status_var.set(f"打开截图预览失败：{exc}")
+        except Exception:
+            pass
 
     def _start_hotkey_capture(self, phase: str) -> None:
         """启动快捷键截图子进程并自动最小化窗口；结束自动恢复并刷新。"""
         if not self.current_task:
             return
         if has_report(self.current_task):
-            self.collect_status_var.set("已生成报告的任务不可再增删截图")
             return
         if phase in getattr(self, "capture_procs", {}):
             proc = self.capture_procs[phase]
             if proc is not None and proc.poll() is None:
-                self.collect_status_var.set("该轮截图正在进行中，请按 Ctrl+Alt+Enter 结束后再重试")
                 return
         kind = "capture_before" if phase == task.PHASE_BEFORE else "capture_after"
         try:
             proc = start_process(kind, self.current_task)
-        except (OSError, ValueError) as exc:
-            self.collect_status_var.set(f"启动截图失败：{exc}")
+        except (OSError, ValueError):
             return
         self.capture_procs[phase] = proc
         self._minimize_window()
         label = "采集前" if phase == task.PHASE_BEFORE else "采集后"
-        self.collect_status_var.set(f"{label}截图已开始，窗口已最小化；Ctrl+Alt+S 截图，Ctrl+Alt+Enter 结束")
         threading.Thread(
             target=pump_process,
             args=(proc, f"{label}截图", self.output, capture_done_token(phase)),
@@ -1394,7 +1335,6 @@ class DesktopApp:
         if not self.current_task:
             return
         if has_report(self.current_task):
-            self.collect_status_var.set("已生成报告的任务不可再增删截图")
             return
         from tkinter import filedialog
 
@@ -1404,12 +1344,7 @@ class DesktopApp:
         )
         if not paths:
             return
-        result = import_image_files(self.current_task, phase, list(paths))
-        if result["ok"]:
-            self.collect_status_var.set(f"已导入 {len(result['imported'])} 张截图")
-        else:
-            errors = result.get("errors", [])
-            self.collect_status_var.set("导入失败：" + "；".join(str(e) for e in errors))
+        import_image_files(self.current_task, phase, list(paths))
         self._refresh_capture_zone(phase)
         self._refresh_collect_area()
 
@@ -1418,12 +1353,8 @@ class DesktopApp:
         if not self.current_task:
             return
         if has_report(self.current_task):
-            self.collect_status_var.set("已生成报告的任务不可增删截图；可用「重新分析」重跑当前截图")
             return
-        if remove_phase_frame(self.current_task, phase, path):
-            self.collect_status_var.set("已删除 1 张截图")
-        else:
-            self.collect_status_var.set("删除失败：文件不存在或路径非法")
+        remove_phase_frame(self.current_task, phase, path)
         self._refresh_capture_zone(phase)
         self._refresh_collect_area()
 
@@ -1432,14 +1363,12 @@ class DesktopApp:
         if not self.current_task:
             return
         if not (phase_frames(self.current_task, task.PHASE_BEFORE) and phase_frames(self.current_task, task.PHASE_AFTER)):
-            self.collect_status_var.set("采集前和采集后都需至少一张截图才能分析")
             return
         reanalyze = has_report(self.current_task)
         if reanalyze:
             # 旧修正与旧确认会让 report_data 继续展示上一轮结果；重新分析要看到
             # 本轮识别结果，必须先清掉两者（原始识别证据与截图不动）。
             if not clear_old_corrections(self.current_task):
-                self.collect_status_var.set("清除旧修正失败，已取消重新分析")
                 return
             clear_material_confirmations(self.current_task)
             self._refresh_board()  # 旧确认已失效，立即回到「待确认」显示
@@ -1502,7 +1431,6 @@ class DesktopApp:
         self.tree.bind("<Double-Button-1>", self._on_cell_double_click)
 
     def _build_bottom(self) -> None:
-        tk = self.tk
         ttk = self.ttk
         bottom = ttk.Frame(self.board_area, padding=(12, 8, 12, 12))
         bottom.grid(row=1, column=0, sticky="ew")
@@ -1518,11 +1446,6 @@ class DesktopApp:
         self.confirm_btn.grid(row=0, column=2, padx=4)
         self.confirm_all_btn = ttk.Button(bottom, text="确认全部", command=self._confirm_all)
         self.confirm_all_btn.grid(row=0, column=3, padx=4)
-
-        self.status_var = tk.StringVar(value="就绪")
-        ttk.Label(bottom, textvariable=self.status_var, foreground=COLOR_MUTED).grid(
-            row=1, column=0, columnspan=5, sticky="w", pady=(8, 0)
-        )
 
     # ---------- 主页任务列表 ----------
     def _refresh_task_list(self) -> None:
@@ -1616,7 +1539,6 @@ class DesktopApp:
             else:
                 task_meta.set_note(iid, value)
             self._refresh_task_list()
-            self.home_status_var.set(f"已更新任务 {iid} 的{'名称' if field == 'name' else '描述'}")
 
         editor.bind("<Return>", lambda _event: finish(cancel=False))
         editor.bind("<Escape>", lambda _event: finish(cancel=True))
@@ -1680,9 +1602,6 @@ class DesktopApp:
             )
 
         self.delete_btn.configure(state="disabled")
-        self.status_var.set(
-            "数据来自" + ("用户修正后的最终结果" if self.board["source"] == "report_data" else "原始识别结果")
-        )
 
     @staticmethod
     def _qty_text(value: Any) -> str:
@@ -1775,8 +1694,6 @@ class DesktopApp:
             editor.destroy()
             if not cancel and raw and self._commit_cell_value(row, field, raw):
                 return
-            if not cancel and raw:
-                self.status_var.set("数量必须是非负整数，已取消本次修改")
             if self.board is not None:
                 self._render_board()
 
@@ -1802,10 +1719,7 @@ class DesktopApp:
             if item["material_id"] == material_id:
                 self.board["rows"][index] = updated
                 break
-        phase = "采集前" if field == "before" else "采集后"
-        self._save_now(
-            before, after, f"{row['display']} 的{phase}改为 {value}，变化已自动结算"
-        )
+        self._save_now(before, after)
         return True
 
     def _delete_material(self) -> None:
@@ -1821,7 +1735,7 @@ class DesktopApp:
         before, after = desired
         before.pop(material_id, None)
         after.pop(material_id, None)
-        self._save_now(before, after, f"已删除 {material_id}")
+        self._save_now(before, after)
 
     def _add_material(self) -> None:
         desired = self._desired()
@@ -1830,7 +1744,6 @@ class DesktopApp:
         before, after = desired
         material_ids = sorted(self._known_material_ids(), key=inventory_order.sort_key)
         if not material_ids:
-            self.status_var.set("没有可补录的材料（模板目录为空）")
             return
         tk = self.tk
         ttk = self.ttk
@@ -1864,9 +1777,7 @@ class DesktopApp:
             material_id = material_var.get().strip()
             target = before if phase_var.get() == "before" else after
             target[material_id] = {"quantity": qty, "stack_count": 1}
-            saved = self._save_now(
-                before, after, f"已补录 {material_id}（{phase_var.get().upper()}={qty}）"
-            )
+            saved = self._save_now(before, after)
             if saved:
                 dialog.destroy()
 
@@ -1894,20 +1805,16 @@ class DesktopApp:
         self,
         before: dict[str, dict[str, int]],
         after: dict[str, dict[str, int]],
-        action: str,
     ) -> bool:
         """每次编辑后立即保存修正；确认状态独立，不因改数量而改变。"""
         if not self.current_task or self.board is None:
             return False
         result = save_board_edits(self.current_task, before, after)
         if not result.get("ok"):
-            errors = result.get("errors", [])
-            self.status_var.set("保存失败：" + "；".join(str(item) for item in errors))
             self._refresh_board()  # 回滚到磁盘现有结果，避免界面与落盘数据不一致
             return False
         self._refresh_board()
         self._refresh_task_list()
-        self.status_var.set(f"{action}；已自动保存，确认状态未变")
         return True
 
     # ---------- 显式核对确认 ----------
@@ -1923,44 +1830,30 @@ class DesktopApp:
         current_ids = {row["material_id"] for row in self.board["rows"]}
         merged = existing | (wanted & current_ids)
         if not save_material_confirmations(self.current_task, merged, analysis_dir):
-            self.status_var.set("确认失败：无法写入确认记录")
             return
         self._refresh_board()
         self._refresh_task_list()
-        total = len(self.board["rows"]) if self.board else 0
-        self.status_var.set(f"已确认 {len(wanted & current_ids)} 项；共 {len(merged)}/{total} 项已确认")
 
     def _confirm_selected(self) -> None:
         row = self._selected_row()
         if row is None:
-            self.status_var.set("请先选中一行材料")
             return
         self._confirm_materials([row["material_id"]])
 
     def _confirm_all(self) -> None:
         if self.board is None or not self.board["rows"]:
-            self.status_var.set("当前没有可确认的材料")
             return
         self._confirm_materials([row["material_id"] for row in self.board["rows"]])
 
     # ---------- 后台任务（新建采集 / 重新分析，子进程执行） ----------
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
-        state = self.tk.DISABLED if busy else self.tk.NORMAL
-        last = self.task_menu.index("end")
-        if last is None:
-            return
-        for index in range(0, int(last) + 1):
-            try:
-                self.task_menu.entryconfigure(index, state=state)
-            except Exception:
-                pass
         self._update_home_buttons()
 
-    def _append_status(self, text: str) -> None:
-        message = text.strip()[-160:]
-        self.status_var.set(message)
-        self.home_status_var.set(message)
+    @staticmethod
+    def _append_status(text: str) -> None:
+        """保留调用点以维持子进程输出的处理流程，但不再展示状态文本。"""
+        return
 
     def _poll(self) -> None:
         while True:
@@ -2073,24 +1966,6 @@ class DesktopApp:
         except OSError as exc:
             print(f"[desktop] 删除任务失败：{directory}（{exc}）")
             return False
-
-    def _analyze(self) -> None:
-        """菜单入口：与详情页分析按钮共用同一套重新分析逻辑。"""
-        self._start_analysis()
-
-    def _open_report(self) -> None:
-        if not self.current_task:
-            return
-        path = paths_for_task(self.current_task)["report"]
-        if not open_in_browser(path):
-            self.status_var.set(f"报告文件不存在：{path}")
-
-    def _open_path(self, key: str) -> None:
-        if not self.current_task:
-            return
-        path = paths_for_task(self.current_task)[key]
-        if not open_in_browser(path):
-            self.status_var.set(f"文件不存在：{path}")
 
     def run(self) -> None:
         self.root.mainloop()

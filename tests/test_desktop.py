@@ -13,8 +13,7 @@ def test_paths_for_task(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path / "tasks"))
     paths = desktop.paths_for_task("t1")
     assert paths["analysis_dir"] == str(tmp_path / "tasks" / "t1" / "analysis")
-    assert paths["report"] == str(tmp_path / "tasks" / "t1" / "analysis" / "report.html")
-    assert paths["history"].endswith(os.path.join("data", "history", "report.html"))
+    assert "report" not in paths and "history" not in paths
 
 
 def test_status_text_reports_state_and_manifest(tmp_path, monkeypatch) -> None:
@@ -74,17 +73,6 @@ def test_execute_captures_exception() -> None:
         items.append(str(output.get()))
     assert any("ValueError: 故意失败" in item for item in items)
     assert items[-1].startswith("<object object at")
-
-
-def test_open_in_browser_uses_file_uri(tmp_path, monkeypatch) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(desktop.webbrowser, "open", calls.append)
-    html = tmp_path / "report.html"
-    html.write_text("<html></html>", encoding="utf-8")
-
-    assert desktop.open_in_browser(str(html)) is True
-    assert calls and calls[0].startswith("file:///")
-    assert desktop.open_in_browser(str(tmp_path / "missing.html")) is False
 
 
 def test_main_check_does_not_create_window(tmp_path, monkeypatch, capsys) -> None:

@@ -14,7 +14,6 @@ def test_analysis_button_spec_before_report(monkeypatch) -> None:
     spec = desktop.analysis_button_spec("t1")
     assert spec["text"] == "开始分析"
     assert spec["enabled"] is True
-    assert "可开始分析" in spec["hint"]
 
 
 def test_analysis_button_spec_after_report(monkeypatch) -> None:
@@ -24,7 +23,6 @@ def test_analysis_button_spec_after_report(monkeypatch) -> None:
     spec = desktop.analysis_button_spec("t1")
     assert spec["text"] == "重新分析"
     assert spec["enabled"] is True
-    assert "覆盖当前结果与此前修正" in spec["hint"]
 
 
 def test_analysis_button_spec_missing_frames_and_busy(monkeypatch) -> None:
@@ -35,12 +33,10 @@ def test_analysis_button_spec_missing_frames_and_busy(monkeypatch) -> None:
     )
     monkeypatch.setattr(desktop, "has_report", lambda _tid: False)
     assert desktop.analysis_button_spec("t1")["enabled"] is False
-    assert "还需提交另一轮" in desktop.analysis_button_spec("t1")["hint"]
 
     monkeypatch.setattr(desktop, "phase_frames", lambda _tid, _ph: ["frame.png"])
     busy = desktop.analysis_button_spec("t1", busy=True)
     assert busy["enabled"] is False
-    assert busy["hint"] == "正在分析，请稍候"
 
 
 def test_clear_old_corrections_keeps_raw_evidence(tmp_path, monkeypatch) -> None:

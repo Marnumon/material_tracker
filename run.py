@@ -1,4 +1,4 @@
-"""一键运行入口：采集 BEFORE/AFTER → 分析 → 报告，支持断点续跑。
+"""一键运行入口：采集 BEFORE/AFTER → 分析，支持断点续跑。
 
 用法：
     python run.py                 # 默认继续当前任务；没有当前任务则新建
@@ -23,7 +23,6 @@ import threading
 
 import analyze as analyze_cli
 import main as capture_cli
-import report as report_cli
 from inventory import manifest, run_state, task
 
 ACTIVE_MAX_AGE_SECONDS = 12
@@ -32,11 +31,10 @@ HEARTBEAT_INTERVAL_SECONDS = 2
 # 模块级别名，便于测试注入假采集/假分析，不触碰真实热键与截图。
 capture_main = capture_cli.main
 analyze_main = analyze_cli.main
-generate_report = report_cli.generate_report
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="一键采集、分析并生成报告")
+    parser = argparse.ArgumentParser(description="一键采集并分析材料差值")
     parser.add_argument("--task-id", default=None, help="指定任务 ID")
     parser.add_argument("--status", action="store_true", help="只查看当前任务状态")
     parser.add_argument("--restart", action="store_true", help="强制开启全新任务")
@@ -68,8 +66,9 @@ def _analysis_dir(task_id: str) -> str:
     return os.path.join(task.task_directory(task_id), "analysis")
 
 
-def _report_path(task_id: str) -> str:
-    return os.path.join(_analysis_dir(task_id), "report.html")
+def _analysis_ready(task_id: str) -> bool:
+    """分析核心产物 comparison.json 是否已落盘（html 报告已移除）。"""
+    return os.path.isfile(os.path.join(_analysis_dir(task_id), "comparison.json"))
 
 
 def _manifest_path(task_id: str, phase: str) -> str:
@@ -138,7 +137,7 @@ def _capture_round(
 
 
 def _run_analysis(task_id: str) -> int:
-    """执行分析与报告阶段，并更新状态。"""
+    """执行分析阶段，并更新状态。"""
     run_state.set_status(
         task_id,
         run_state.STATUS_ANALYZING,
@@ -148,28 +147,16 @@ def _run_analysis(task_id: str) -> int:
     )
 
     code = analyze_main(["--task-id", task_id])
-    report_path = _report_path(task_id)
-    if not os.path.isfile(report_path):
-        generated = generate_report(task_id, _analysis_dir(task_id))
-        report_path = generated or report_path
-
-    if not os.path.isfile(report_path):
-        run_state.set_status(
-            task_id,
-            run_state.STATUS_FAILED,
-            "分析产物已落盘，但报告生成失败；可运行 python report.py 重试",
-        )
-        return 1 if code == 0 else code
 
     if code == 0:
-        run_state.set_status(task_id, run_state.STATUS_DONE, "采集、分析与报告已完成")
+        run_state.set_status(task_id, run_state.STATUS_DONE, "采集与分析已完成")
     else:
         run_state.set_status(
             task_id,
             run_state.STATUS_REPORT_READY,
-            "报告已生成，但分析数据不完整或存在待复核项",
+            "分析数据不完整或存在待复核项",
         )
-    print(f"[run] 报告：{report_path}")
+    print(f"[run] 分析结果：{'有' if _analysis_ready(task_id) else '无'}")
     return code
 
 
@@ -230,7 +217,7 @@ def _print_status(args: argparse.Namespace) -> int:
             print(f"[run] 运行 PID：{state.get('running_pid')}")
     print(f"[run] BEFORE manifest：{'有' if _manifest_ready(task_id, 'before') else '无'}")
     print(f"[run] AFTER  manifest：{'有' if _manifest_ready(task_id, 'after') else '无'}")
-    print(f"[run] 报告：{'有' if os.path.isfile(_report_path(task_id)) else '无'}")
+    print(f"[run] 分析结果：{'有' if _analysis_ready(task_id) else '无'}")
     return 0
 
 
@@ -249,11 +236,11 @@ def run_once(argv: list[str] | None = None) -> int:
     if (
         state
         and state.get("status") == run_state.STATUS_DONE
-        and os.path.isfile(_report_path(task_id))
+        and _analysis_ready(task_id)
         and not args.restart
     ):
         print("[run] 当前任务已完成；如需新任务请运行 python run.py --restart")
-        print(f"[run] 报告：{_report_path(task_id)}")
+        print(f"[run] 分析结果：{_analysis_dir(task_id)}")
         return 0
 
     if not _guard_active_or_resume(task_id):

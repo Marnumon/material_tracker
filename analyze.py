@@ -7,8 +7,7 @@
 做两件事：
 1. 对 BEFORE / AFTER 两轮截图各跑一次完整识别链路，构建库存快照；
 2. 比较两轮快照，把增加/减少/净变化与快照一起落盘到
-   data/tasks/<task_id>/analysis/，并自动生成可读的 report.html；
-   报告生成失败只提示、不影响分析结果与返回码。
+   data/tasks/<task_id>/analysis/，并生成统一的 report_data.json 供看板读取。
 
 原则：
 - 只读原始截图，不删除、不移动、不覆盖任何帧。
@@ -22,13 +21,11 @@ import argparse
 import os
 import sys
 
-import history
 from inventory import manifest, task
 from inventory.pipeline import RoundAnalysis, analyze_round
 from models.schema import ComparisonResult
 from modules import storage
 from modules.comparator import compare_snapshots
-from report import generate_report
 from report_data import save_report_data
 
 
@@ -58,18 +55,6 @@ def resolve_paths(args: argparse.Namespace) -> tuple[str, str, str, str]:
     after_dir = args.after_dir or task.round_directory(task_id, task.PHASE_AFTER)
     output_dir = args.output_dir or os.path.join(task.task_directory(task_id), "analysis")
     return task_id, before_dir, after_dir, output_dir
-
-
-def _history_paths(output_dir: str) -> tuple[str, str] | None:
-    """仅当输出目录位于默认 data/tasks 时返回历史页的输入/输出目录。
-
-    自定义 --output-dir 多用于测试或实验，不自动写项目级历史页。
-    """
-    tasks_root = os.path.dirname(os.path.dirname(os.path.abspath(output_dir)))
-    expected = os.path.abspath(history.DEFAULT_TASKS_DIR)
-    if os.path.normcase(tasks_root) != os.path.normcase(expected):
-        return None
-    return tasks_root, os.path.join(os.path.dirname(tasks_root), "history")
 
 
 def _guard_empty_round(result: RoundAnalysis, phase: str) -> None:
@@ -198,28 +183,12 @@ def main(argv: list[str] | None = None) -> int:
     for kind in ("before", "after", "comparison"):
         print(f"[analyze] 已保存 {kind}：{paths[kind]}")
 
-    # 统一报告数据供 UI/后续报告页读取；失败只提示，不影响分析本身。
+    # 统一报告数据供桌面看板读取；失败只提示，不影响分析本身。
     report_data_path = save_report_data(task_id, output_dir)
     if report_data_path:
         print(f"[analyze] 已保存 report_data：{report_data_path}")
     else:
         print("[analyze] report_data 生成失败（不影响分析结果）")
-
-    # 报告是附加产物：生成失败只提示，不改变分析本身的返回码。
-    report_path = generate_report(task_id, output_dir)
-    if report_path:
-        print(f"[analyze] 已生成可读报告：{report_path}")
-    else:
-        print("[analyze] 报告生成失败（不影响分析结果），可单独运行 report.py 重试")
-
-    # 历史页是附加产物：只在默认任务目录内刷新，失败不改变 analyze 返回码。
-    history_paths = _history_paths(output_dir)
-    if history_paths:
-        history_path = history.generate_history(*history_paths)
-        if history_path:
-            print(f"[analyze] 已刷新历史页：{history_path}")
-        else:
-            print("[analyze] 历史页刷新失败（不影响分析结果）")
 
     if comparison.completeness == "incomplete":
         print("[analyze] 数据不完整，未计算差值；补齐两轮截图后重跑本命令")

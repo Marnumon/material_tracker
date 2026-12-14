@@ -8,6 +8,14 @@ import desktop
 from inventory import run_state, task
 
 
+def _mark_analyzed(task_id: str) -> None:
+    """在任务目录写入 analysis/comparison.json，模拟分析已完成。"""
+    analysis_dir = os.path.join(task.task_directory(task_id), "analysis")
+    os.makedirs(analysis_dir, exist_ok=True)
+    with open(os.path.join(analysis_dir, "comparison.json"), "w", encoding="utf-8") as handle:
+        handle.write("{}")
+
+
 def test_infer_task_status_requires_materials_all_confirmed() -> None:
     # 三项证据齐全 + 材料全部已确认 -> 完成。
     assert desktop.infer_task_status(
@@ -66,9 +74,10 @@ def test_material_status_label_depends_only_on_explicit_confirm() -> None:
 def test_build_task_rows_completes_when_all_materials_confirmed(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
     (tmp_path / "t_auto").mkdir()
+    _mark_analyzed("t_auto")
     board = {"rows": [{"kind": "changed", "status": "ok", "confirmed": True}]}
     kwargs = dict(
-        summaries=[{"task_id": "t_auto", "report_path": "/x/report.html"}],
+        summaries=[{"task_id": "t_auto"}],
         labels={},
         notes={},
         state_loader=lambda _tid: {"status": "analyzing"},  # 没有手动确认标记
@@ -122,8 +131,9 @@ def test_build_task_rows_merges_status_labels_notes(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
     (tmp_path / "t_done").mkdir()
     (tmp_path / "t_todo").mkdir()
+    _mark_analyzed("t_done")
     summaries = [
-        {"task_id": "t_done", "net_delta": 5000, "report_path": "/x/report.html"},
+        {"task_id": "t_done", "net_delta": 5000},
     ]
 
     def frames(task_id: str, phase: str) -> bool:

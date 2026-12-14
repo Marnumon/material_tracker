@@ -140,11 +140,11 @@ def test_capture_done_token_roundtrip() -> None:
 def test_detail_mode_switches_when_report_exists(isolated, monkeypatch) -> None:
     task_id = desktop.create_new_task(datetime(2026, 12, 13, 15, 30, 0))
     assert desktop.detail_mode(task_id) == "collect"
-    report = desktop.paths_for_task(task_id)["report"]
+    analysis_dir = desktop.paths_for_task(task_id)["analysis_dir"]
     import os
 
-    os.makedirs(os.path.dirname(report), exist_ok=True)
-    with open(report, "w", encoding="utf-8") as handle:
-        handle.write("<html></html>")
+    os.makedirs(analysis_dir, exist_ok=True)
+    with open(os.path.join(analysis_dir, "comparison.json"), "w", encoding="utf-8") as handle:
+        handle.write("{}")
     assert desktop.detail_mode(task_id) == "board"
     assert desktop.has_report(task_id) is True

@@ -245,3 +245,172 @@ def save_report_data(task_id: str, analysis_dir: str) -> str | None:
         return None
     path = os.path.join(analysis_dir, REPORT_DATA_FILENAME)
     return path if storage.save_raw(data, path) else None
+
+
+# ---- 看板编辑保存：只写修正与 report_data，不生成 html 报告 ----
+# 只写 corrections.json 与派生的 report_data.json；原始快照/差值 JSON 与截图一律不动。
+
+
+def _as_int(value: Any, default: int | None = None) -> int | None:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
+        return int(value.strip())
+    return default
+
+
+def _normalize_desired(
+    materials: Any, phase: str
+) -> tuple[dict[str, dict[str, int]] | None, list[str]]:
+    """校验提交的期望快照；返回 (材料字典, 错误列表)。"""
+    errors: list[str] = []
+    if not isinstance(materials, dict):
+        return None, [f"{phase} 必须是材料对象"]
+    result: dict[str, dict[str, int]] = {}
+    for key, value in materials.items():
+        material_id = str(key).strip()
+        if not material_id:
+            errors.append(f"{phase} 存在空材料 ID")
+            continue
+        if not isinstance(value, dict):
+            errors.append(f"{phase}/{material_id} 不是材料对象")
+            continue
+        quantity = _as_int(value.get("quantity"))
+        stack_count = _as_int(value.get("stack_count", 1), 1)
+        if quantity is None or quantity < 0:
+            errors.append(f"{phase}/{material_id} 数量必须是非负整数")
+            continue
+        if stack_count is None or stack_count < 0:
+            errors.append(f"{phase}/{material_id} 堆叠格必须是非负整数")
+            continue
+        result[material_id] = {"quantity": quantity, "stack_count": stack_count}
+    return (None, errors) if errors else (result, [])
+
+
+def corrections_from_desired(
+    raw_materials: dict[str, Any],
+    desired_materials: dict[str, dict[str, int]],
+    phase: str,
+    note: str = "",
+) -> list[dict[str, Any]]:
+    """由 raw → 期望快照求差生成修正列表；不修改任何输入。"""
+    items: list[dict[str, Any]] = []
+    suffix = f"；{note}" if note else ""
+
+    for material_id in sorted(raw_materials):
+        if material_id not in desired_materials:
+            items.append(
+                {
+                    "type": corrections.TYPE_REMOVE_MATERIAL,
+                    "phase": phase,
+                    "material_id": material_id,
+                    "reason": "看板删除" + suffix,
+                    "note": note,
+                }
+            )
+    for material_id in sorted(desired_materials):
+        desired = desired_materials[material_id]
+        raw = raw_materials.get(material_id)
+        raw_quantity = _as_int(raw.get("quantity"), 0) if isinstance(raw, dict) else None
+        raw_stack = _as_int(raw.get("stack_count", 1), 1) if isinstance(raw, dict) else None
+        changed = (
+            raw is None
+            or raw_quantity != desired["quantity"]
+            or raw_stack != desired["stack_count"]
+        )
+        if changed:
+            items.append(
+                {
+                    "type": corrections.TYPE_SET_MATERIAL,
+                    "phase": phase,
+                    "material_id": material_id,
+                    "quantity": desired["quantity"],
+                    "stack_count": desired["stack_count"],
+                    "reason": "看板修正" + suffix,
+                    "note": note,
+                }
+            )
+    return items
+
+
+def save_board_edits(
+    task_id: str,
+    analysis_dir: str,
+    desired_before: Any,
+    desired_after: Any,
+    note: str = "",
+) -> dict[str, Any]:
+    """保存看板编辑：校验 → 写 corrections → 重建 report_data（不生成 html）。"""
+    before_materials, before_errors = _normalize_desired(desired_before, "before")
+    after_materials, after_errors = _normalize_desired(desired_after, "after")
+    errors = before_errors + after_errors
+    if errors:
+        return {"ok": False, "errors": errors, "applied": [], "skipped": [], "invalid": []}
+
+    envelope = build_report_data(task_id, analysis_dir)
+    if envelope is None:
+        return {
+            "ok": False,
+            "errors": ["缺少原始快照/差值结果，请先运行 analyze.py"],
+            "applied": [],
+            "skipped": [],
+            "invalid": [],
+        }
+    raw = envelope["payload"]["raw"]
+    raw_before = raw.get("before", {}).get("materials", {})
+    raw_after = raw.get("after", {}).get("materials", {})
+
+    items = corrections_from_desired(raw_before, before_materials, "before", note)
+    items += corrections_from_desired(raw_after, after_materials, "after", note)
+
+    corrections_path = corrections.save_corrections(task_id, analysis_dir, items)
+    if not corrections_path:
+        return {
+            "ok": False,
+            "errors": ["corrections.json 写入失败"],
+            "applied": [],
+            "skipped": [],
+            "invalid": [],
+        }
+    data_path = save_report_data(task_id, analysis_dir)
+    if not data_path:
+        return {
+            "ok": False,
+            "errors": ["report_data.json 重建失败"],
+            "applied": [],
+            "skipped": [],
+            "invalid": [],
+        }
+
+    final_payload = build_report_data(task_id, analysis_dir)["payload"]
+    fix = final_payload.get("corrections", {})
+    return {
+        "ok": True,
+        "errors": [],
+        "applied": fix.get("applied", []),
+        "skipped": fix.get("skipped", []),
+        "invalid": fix.get("invalid", []),
+        "corrections_path": corrections_path,
+        "report_data_path": data_path,
+    }
+
+
+def reset_report_corrections(task_id: str, analysis_dir: str) -> dict[str, Any]:
+    """清除全部用户修正并重建 report_data（不生成 html）。"""
+    path = corrections.save_corrections(task_id, analysis_dir, [])
+    if not path:
+        return {"ok": False, "errors": ["corrections.json 写入失败"]}
+    data_path = save_report_data(task_id, analysis_dir)
+    if not data_path:
+        return {"ok": False, "errors": ["report_data.json 重建失败"]}
+    return {
+        "ok": True,
+        "errors": [],
+        "corrections_path": path,
+        "report_data_path": data_path,
+        "applied": [],
+        "skipped": [],
+        "invalid": [],
+    }

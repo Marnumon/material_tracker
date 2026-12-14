@@ -1,11 +1,9 @@
-"""历史任务汇总与趋势页测试：只写临时任务目录。"""
+"""历史任务数据聚合测试：只写临时任务目录。"""
 
 from __future__ import annotations
 
-import json
 import os
 
-import analyze
 import history
 from models.schema import SCHEMA_VERSION
 from modules import storage
@@ -59,8 +57,6 @@ def _write_raw_analysis(
     task_id: str,
     before_materials: dict[str, int],
     after_materials: dict[str, int],
-    *,
-    with_report: bool = True,
 ) -> str:
     analysis_dir = os.path.join(root, task_id, "analysis")
     os.makedirs(analysis_dir, exist_ok=True)
@@ -88,9 +84,6 @@ def _write_raw_analysis(
         },
         os.path.join(analysis_dir, "comparison.json"),
     )
-    if with_report:
-        with open(os.path.join(analysis_dir, "report.html"), "w", encoding="utf-8") as handle:
-            handle.write(f"<html>{task_id}</html>")
     return analysis_dir
 
 
@@ -161,73 +154,3 @@ def test_collect_materials_keeps_missing_side_as_none() -> None:
     assert rows[0]["material_id"] == "wood"
     assert rows[0]["tasks"]["t1"] == {"before": 3, "after": None, "delta": None}
     assert rows[0]["tasks"]["t2"] == {"before": None, "after": 5, "delta": None}
-
-
-def test_build_html_is_self_contained_and_escapes_alias(tmp_path) -> None:
-    root = str(tmp_path / "tasks")
-    _write_raw_analysis(root, "t1", {"wood": 10}, {"wood": 12})
-    _write_raw_analysis(root, "t2", {"wood": 12, "stone": 4}, {"stone": 4})
-    tasks = history.collect_tasks(root)
-    materials = history.collect_materials(tasks)
-    document = history.build_html(
-        tasks,
-        materials,
-        "2026-12-12 22:10:00",
-        names={"wood": "木材<改>"},
-        output_dir=str(tmp_path / "history"),
-    )
-    assert "木材&lt;改&gt;（wood）" in document
-    assert "木材<改>" not in document
-    assert 'src="http' not in document
-    assert '<svg class="trend"' in document
-    assert "#c0392b" in document  # 增加为红色
-    assert "#16855b" in document  # 减少为绿色
-    assert "../tasks/t1/analysis/report.html" in document
-
-
-def test_generate_history_writes_data_and_html(tmp_path) -> None:
-    root = str(tmp_path / "tasks")
-    _write_raw_analysis(root, "t1", {"wood": 2}, {"wood": 5})
-    _write_raw_analysis(root, "t2", {"wood": 5}, {"wood": 4})
-    output_dir = str(tmp_path / "history")
-    names_path = str(tmp_path / "names.json")
-    with open(names_path, "w", encoding="utf-8") as handle:
-        json.dump({"wood": "木材"}, handle, ensure_ascii=False)
-
-    path = history.generate_history(root, output_dir, names_path)
-    assert path == os.path.join(output_dir, "report.html")
-    assert os.path.isfile(path)
-
-    data_path = os.path.join(output_dir, "history_data.json")
-    with open(data_path, "r", encoding="utf-8") as handle:
-        data = json.load(handle)
-    assert data["kind"] == "history"
-    assert len(data["payload"]["tasks"]) == 2
-    assert data["payload"]["tasks"][0]["task_id"] == "t1"
-    assert data["payload"]["materials"][0]["material_id"] == "wood"
-
-    with open(path, "r", encoding="utf-8") as handle:
-        document = handle.read()
-    assert "木材（wood）" in document
-    assert "历史任务与趋势" in document
-
-
-def test_analyze_history_paths_only_refresh_default_tasks(tmp_path, monkeypatch) -> None:
-    tasks_root = str(tmp_path / "tasks")
-    monkeypatch.setattr(history, "DEFAULT_TASKS_DIR", tasks_root)
-
-    assert analyze._history_paths(str(tmp_path / "custom" / "analysis")) is None
-    assert analyze._history_paths(os.path.join(tasks_root, "t1", "analysis")) == (
-        tasks_root,
-        str(tmp_path / "history"),
-    )
-
-
-def test_generate_history_with_no_tasks_still_writes_page(tmp_path) -> None:
-    output_dir = str(tmp_path / "history")
-    path = history.generate_history(str(tmp_path / "missing"), output_dir)
-    assert path and os.path.isfile(path)
-    with open(path, "r", encoding="utf-8") as handle:
-        document = handle.read()
-    assert "暂无任务数据" in document
-    assert "暂无可汇总的任务" in document

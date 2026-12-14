@@ -34,11 +34,17 @@ def _write_manifest_stub(task_id: str, phase: str) -> str:
     return path
 
 
-def _write_report_stub(task_id: str, analysis_dir: str) -> str:
+def _write_analysis_stub(task_id: str, analysis_dir: str) -> str:
     os.makedirs(analysis_dir, exist_ok=True)
-    path = os.path.join(analysis_dir, "report.html")
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(f"<html><body>{task_id}</body></html>")
+    path = os.path.join(analysis_dir, "comparison.json")
+    storage.save_raw(
+        {
+            "schema_version": "test",
+            "kind": "comparison_result",
+            "payload": {"task_id": task_id, "completeness": "complete", "net": []},
+        },
+        path,
+    )
     return path
 
 
@@ -55,14 +61,12 @@ def test_full_run_collects_analyze_and_reports(isolated_tasks, monkeypatch) -> N
 
     def fake_analyze(argv: list[str]) -> int:
         analyze_calls.append(argv)
+        task_id = argv[argv.index("--task-id") + 1]
+        _write_analysis_stub(task_id, os.path.join(task.task_directory(task_id), "analysis"))
         return 0
-
-    def fake_report(task_id: str, analysis_dir: str) -> str:
-        return _write_report_stub(task_id, analysis_dir)
 
     monkeypatch.setattr(run, "capture_main", fake_capture)
     monkeypatch.setattr(run, "analyze_main", fake_analyze)
-    monkeypatch.setattr(run, "generate_report", fake_report)
 
     analysis_dir = os.path.join(task.task_directory("t1"), "analysis")
     os.makedirs(analysis_dir, exist_ok=True)
@@ -78,7 +82,7 @@ def test_full_run_collects_analyze_and_reports(isolated_tasks, monkeypatch) -> N
     assert state is not None
     assert state["status"] == run_state.STATUS_DONE
     assert state["running_pid"] is None
-    assert os.path.isfile(os.path.join(analysis_dir, "report.html"))
+    assert os.path.isfile(os.path.join(analysis_dir, "comparison.json"))
     with open(corrections, "r", encoding="utf-8") as handle:
         assert handle.read() == '{"corrections": []}'
 
@@ -99,13 +103,12 @@ def test_resume_from_waiting_after_skips_before(isolated_tasks, monkeypatch) -> 
         _write_manifest_stub(task_id, phase)
         return 0
 
+    def fake_analyze(argv: list[str]) -> int:
+        _write_analysis_stub("t1", os.path.join(task.task_directory("t1"), "analysis"))
+        return 0
+
     monkeypatch.setattr(run, "capture_main", fake_capture)
-    monkeypatch.setattr(run, "analyze_main", lambda argv: 0)
-    monkeypatch.setattr(
-        run,
-        "generate_report",
-        lambda task_id, analysis_dir: _write_report_stub(task_id, analysis_dir),
-    )
+    monkeypatch.setattr(run, "analyze_main", fake_analyze)
 
     assert run.run_once(["--task-id", "t1"]) == 0
     assert capture_calls == ["after"]
@@ -140,7 +143,7 @@ def test_confirmed_frames_repair_missing_manifest_without_recapture(
 ) -> None:
     run_state.save(
         "t1",
-        run_state.initial_state("t1", run_state.STATUS_AFTER_READY, "分析与报告"),
+        run_state.initial_state("t1", run_state.STATUS_AFTER_READY, "等待分析"),
     )
     repair_calls: list[str] = []
     capture_calls: list[str] = []
@@ -156,15 +159,14 @@ def test_confirmed_frames_repair_missing_manifest_without_recapture(
         capture_calls.append(argv[argv.index("--phase") + 1])
         return 0
 
+    def fake_analyze(argv: list[str]) -> int:
+        _write_analysis_stub("t1", os.path.join(task.task_directory("t1"), "analysis"))
+        return 0
+
     monkeypatch.setattr(run.manifest, "scan_frames", fake_scan_frames)
     monkeypatch.setattr(run.manifest, "write_manifest", fake_write_manifest)
     monkeypatch.setattr(run, "capture_main", fake_capture)
-    monkeypatch.setattr(run, "analyze_main", lambda argv: 0)
-    monkeypatch.setattr(
-        run,
-        "generate_report",
-        lambda task_id, analysis_dir: _write_report_stub(task_id, analysis_dir),
-    )
+    monkeypatch.setattr(run, "analyze_main", fake_analyze)
 
     assert run.run_once(["--task-id", "t1"]) == 0
     assert repair_calls == ["before", "after"]
