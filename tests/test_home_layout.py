@@ -5,6 +5,10 @@ from __future__ import annotations
 import desktop
 
 
+def test_home_button_vertical_padding() -> None:
+    assert desktop.HOME_BUTTON_PAD_Y == 8
+
+
 def test_description_column_width_empty_has_base_width() -> None:
     # 描述全空也给出基础宽度，保证最小窗口下仍有横向滑动量。
     assert desktop.description_column_width([]) == desktop.DESC_MIN_WIDTH

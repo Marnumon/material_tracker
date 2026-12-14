@@ -8,6 +8,97 @@ import desktop
 from inventory import corrections, task
 
 
+def test_capture_button_label() -> None:
+    assert desktop.capture_button_label(False) == "开始截图"
+    assert desktop.capture_button_label(True) == "结束截图"
+
+
+def test_finish_capture_hotkey_sends_ctrl_alt_enter(monkeypatch) -> None:
+    from pynput import keyboard
+
+    events: list[str] = []
+
+    class FakeController:
+        def press(self, key: object) -> None:
+            events.append("press:" + str(key))
+
+        def release(self, key: object) -> None:
+            events.append("release:" + str(key))
+
+    monkeypatch.setattr(keyboard, "Controller", FakeController)
+    desktop.finish_capture_hotkey()
+    assert events == [
+        "press:" + str(keyboard.Key.ctrl),
+        "press:" + str(keyboard.Key.alt),
+        "press:" + str(keyboard.Key.enter),
+        "release:" + str(keyboard.Key.enter),
+        "release:" + str(keyboard.Key.alt),
+        "release:" + str(keyboard.Key.ctrl),
+    ]
+
+
+def test_other_capture_phase() -> None:
+    assert desktop.other_capture_phase(task.PHASE_BEFORE) == task.PHASE_AFTER
+    assert desktop.other_capture_phase(task.PHASE_AFTER) == task.PHASE_BEFORE
+
+
+def test_stop_capture_process_terminates_and_writes_manifest(tmp_path, monkeypatch) -> None:
+    """结束截图：终止运行中的子进程并补写该轮 manifest；已退出则不动。"""
+    written: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        desktop.manifest,
+        "write_manifest",
+        lambda tid, ph, d: written.append((tid, ph)) or d,
+    )
+    monkeypatch.setattr(
+        desktop.task,
+        "round_directory",
+        lambda tid, ph: str(tmp_path / tid / ph),
+    )
+
+    class FakeProc:
+        def __init__(self, running: bool) -> None:
+            self.running = running
+            self.terminated = False
+
+        def poll(self):
+            return None if self.running else 0
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self.running = False
+
+        def wait(self, timeout=None):
+            return 0
+
+    running = FakeProc(True)
+    assert desktop.stop_capture_process(running, "t1", task.PHASE_BEFORE) is True
+    assert running.terminated is True
+    assert written == [("t1", task.PHASE_BEFORE)]
+
+    exited = FakeProc(False)
+    assert desktop.stop_capture_process(exited, "t1", task.PHASE_AFTER) is False
+    assert written == [("t1", task.PHASE_BEFORE)]  # 已退出进程不补写
+
+
+def test_any_capture_running() -> None:
+    class FakeProc:
+        def __init__(self, running: bool) -> None:
+            self.running = running
+
+        def poll(self):
+            return None if self.running else 0
+
+    app = object.__new__(desktop.DesktopApp)
+    app.capture_procs = {
+        "before": FakeProc(False),
+        "after": FakeProc(True),
+    }
+    assert app._any_capture_running() is True
+    app.capture_procs["after"] = FakeProc(False)
+    assert app._any_capture_running() is False
+
+
 def test_analysis_button_spec_before_report(monkeypatch) -> None:
     monkeypatch.setattr(desktop, "phase_frames", lambda _tid, _ph: ["frame.png"])
     monkeypatch.setattr(desktop, "has_report", lambda _tid: False)
@@ -36,6 +127,7 @@ def test_analysis_button_spec_missing_frames_and_busy(monkeypatch) -> None:
 
     monkeypatch.setattr(desktop, "phase_frames", lambda _tid, _ph: ["frame.png"])
     busy = desktop.analysis_button_spec("t1", busy=True)
+    assert busy["text"] == "分析中"
     assert busy["enabled"] is False
 
 

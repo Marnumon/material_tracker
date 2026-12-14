@@ -1,6 +1,6 @@
 """材料统计器桌面入口：任务面板（主页）+ 材料差异看板（详情页）。
 
-主页以任务列表为中心：任务名 / 状态 / 净变化 / 开始时间 / 描述，
+主页以任务列表为中心：任务名 / 状态 / 变化 / 开始时间 / 描述，
 可查看、新建、删除任务。状态只有「完成」和「进行中」两态：
 完成 = 已提交 BEFORE 与 AFTER 截图 + 已分析 + 材料全部「已确认」（或用户手动确认）；其余皆为进行中。
 详情页看展示材料增减：图标 + 显示名 + BEFORE/AFTER + 变化量，
@@ -86,7 +86,7 @@ COLOR_UNMATCHED = "#9a6700"
 COLOR_MUTED = "#666666"
 
 # ---- 主页任务列表布局 ----
-# 任务列表统一黑字，不再按净变化增减上色；主页按钮保持默认大小。
+# 任务列表统一黑字，不再按变化增减上色；主页按钮保持默认大小。
 TASK_TEXT_COLOR = "#000000"
 # 固定列宽（stretch=False）：总和略大于最小窗口可用宽度，保证默认窗口仍有横向滑动量。
 TASK_COLUMN_WIDTHS = {"name": 210, "status": 90, "net": 140, "start": 130}
@@ -95,6 +95,7 @@ DESC_MAX_WIDTH = 700  # 描述列上限，避免长描述把表格撑得无限�
 DESC_FREE_CHARS = 32  # 基础宽度内可容纳的视觉字符数（半角算 1、全角算 2）
 DESC_PX_PER_CHAR = 9
 DESC_MAX_CHARS = 80  # 描述输入上限，防止无限长文本
+HOME_BUTTON_PAD_Y = 8  # 主页按钮栏上下留白
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -358,7 +359,7 @@ def candidate_material_ids(known: Iterable[str], existing: Iterable[str]) -> lis
 
 
 def format_net_delta(value: Any) -> str:
-    """任务面板净变化：增加 +N、减少 -N、未知显示破折号；数量用英文逗号分组。"""
+    """任务面板变化量：增加 +N、减少 -N、未知显示破折号；数量用英文逗号分组。"""
     if isinstance(value, bool) or not isinstance(value, int):
         return "—"
     if value > 0:
@@ -366,6 +367,13 @@ def format_net_delta(value: Any) -> str:
     if value < 0:
         return "-" + format_count(abs(value))
     return "0"
+
+
+def home_change_text(row: dict[str, Any]) -> str:
+    """任务列表变化列：只有完成态才展示结算数值，进行中一律显示破折号。"""
+    if row.get("status") != STATUS_DONE:
+        return "\u200b—"
+    return "\u200b" + format_net_delta(row.get("net_delta"))
 
 
 def description_column_width(descriptions: list[str]) -> int:
@@ -450,18 +458,71 @@ def detail_mode(task_id: str) -> str:
     return "board" if has_report(task_id) else "collect"
 
 
-def analysis_button_spec(task_id: str, busy: bool = False) -> dict[str, Any]:
-    """详情页分析按钮文案/可用性：未出报告为「开始分析」，已出报告为「重新分析」。
+def capture_button_label(running: bool) -> str:
+    """截图按钮文案：运行中给「结束截图」作为快捷键之外的结束入口。"""
+    return "结束截图" if running else "开始截图"
 
-    有报告时按钮仍可点，用户无需回到看板或菜单即可用同一批截图重跑分析。
-    busy 是后台任务占用标记，与截图是否就绪分开判定。
+
+def finish_capture_hotkey() -> None:
+    """合成 Ctrl+Alt+Enter（保留给快捷键场景）。
+
+    注意：Windows 下 pynput 合成按键不会被子进程的 GlobalHotKeys 捕获，
+    所以 UI 的「结束截图」按钮不走这里，而是 stop_capture_process 直接终止进程。
     """
+    from pynput import keyboard
+
+    controller = keyboard.Controller()
+    controller.press(keyboard.Key.ctrl)
+    controller.press(keyboard.Key.alt)
+    controller.press(keyboard.Key.enter)
+    controller.release(keyboard.Key.enter)
+    controller.release(keyboard.Key.alt)
+    controller.release(keyboard.Key.ctrl)
+
+
+def stop_capture_process(proc: Any, task_id: str, phase: str) -> bool:
+    """结束一个截图子进程并补写该轮 manifest。
+
+    UI 的「结束截图」按钮与阶段互斥都走这条路径：pynput 合成热键在 Windows 下
+    无法被子进程的 GlobalHotKeys 捕获，因此直接终止进程。每帧截图已逐张落盘，
+    进程退出后按目录实际帧重新生成 manifest（analyze 同样按目录扫描帧）。
+    """
+    if proc is None or proc.poll() is not None:
+        return False
+    with contextlib.suppress(OSError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=2)
+    # 子进程被主动终止时不会自己写清单，这里按实际落盘的帧补写。
+    with contextlib.suppress(Exception):
+        manifest.write_manifest(task_id, phase, task.round_directory(task_id, phase))
+    return True
+
+
+def other_capture_phase(phase: str) -> str:
+    """返回另一采集阶段（用于开始截图前结束正在运行的另一阶段）。"""
+    return task.PHASE_AFTER if phase == task.PHASE_BEFORE else task.PHASE_BEFORE
+
+
+def analysis_button_spec(task_id: str, busy: bool = False) -> dict[str, Any]:
+    """详情页分析按钮文案/可用性。
+
+    未出报告为「开始分析」，已出报告为「重新分析」；后台分析运行时显示
+    「分析中」并禁用，完成后由 _poll 恢复为「重新分析」。
+    """
+    if busy:
+        return {"text": "分析中", "enabled": False}
     before_ready = bool(phase_frames(task_id, task.PHASE_BEFORE))
     after_ready = bool(phase_frames(task_id, task.PHASE_AFTER))
     reanalyze = has_report(task_id)
     return {
         "text": "重新分析" if reanalyze else "开始分析",
-        "enabled": before_ready and after_ready and not busy,
+        "enabled": before_ready and after_ready,
     }
 
 
@@ -1125,6 +1186,7 @@ class DesktopApp:
         self.proc: subprocess.Popen | None = None
         self.proc_task: str | None = None
         self.capture_procs: dict[str, subprocess.Popen] = {}
+        self._capture_buttons: dict[str, Any] = {}
         self._page: str = "home"
 
         # 两页叠放在同一单元格，用 tkraise 切换显示。
@@ -1191,11 +1253,11 @@ class DesktopApp:
         page.rowconfigure(0, weight=0)
         page.rowconfigure(1, weight=1)
 
-        # 主操作按钮栏：恢复按钮到原大小，收紧上下留白让列表上移。
+        # 主操作按钮栏：恢复按钮到原大小，保留 8px 上下留白。
         style = ttk.Style()
         style.configure("Home.Treeview", foreground=TASK_TEXT_COLOR, fieldbackground="#ffffff")
         style.configure("Home.Treeview.Heading", foreground=TASK_TEXT_COLOR)
-        bar = ttk.Frame(page, padding=(14, 6, 12, 6))
+        bar = ttk.Frame(page, padding=(14, HOME_BUTTON_PAD_Y, 12, HOME_BUTTON_PAD_Y))
         bar.grid(row=0, column=0, sticky="ew")
         self.view_btn = ttk.Button(bar, text="查看任务", command=self._view_selected, state="disabled")
         self.view_btn.grid(row=0, column=0, padx=(0, 4))
@@ -1219,7 +1281,7 @@ class DesktopApp:
         for text_col, text in (
             ("name", "任务名"),
             ("status", "状态"),
-            ("net", "净变化"),
+            ("net", "变化"),
             ("start", "开始时间"),
             ("description", "描述"),
         ):
@@ -1228,7 +1290,7 @@ class DesktopApp:
         for col, width in TASK_COLUMN_WIDTHS.items():
             self.task_tree.column(col, width=width, stretch=False, anchor="w")
         self.task_tree.column("description", width=DESC_MIN_WIDTH, stretch=False, anchor="w")
-        # 任务列表统一黑字，不因净变化增减上色（tag 控制行文字颜色）。
+        # 任务列表统一黑字，不因变化增减上色（tag 控制行文字颜色）。
         self.task_tree.tag_configure("normal", foreground=TASK_TEXT_COLOR)
         vscroll = ttk.Scrollbar(frame, orient="vertical", command=self.task_tree.yview)
         self.task_tree.configure(yscrollcommand=vscroll.set)
@@ -1310,9 +1372,13 @@ class DesktopApp:
 
         btns = ttk.Frame(zone)
         btns.grid(row=0, column=0, sticky="ew")
-        ttk.Button(btns, text="开始截图", command=lambda: self._start_hotkey_capture(phase)).grid(
-            row=0, column=0, padx=(0, 6)
+        capture_btn = ttk.Button(
+            btns,
+            text=capture_button_label(False),
+            command=lambda: self._toggle_hotkey_capture(phase),
         )
+        capture_btn.grid(row=0, column=0, padx=(0, 6))
+        self._capture_buttons[phase] = capture_btn
         ttk.Button(btns, text="选择文件", command=lambda: self._choose_files(phase)).grid(
             row=0, column=1, padx=(0, 6)
         )
@@ -1352,11 +1418,21 @@ class DesktopApp:
             return
         for phase in (task.PHASE_BEFORE, task.PHASE_AFTER):
             self._refresh_capture_zone(phase)
+            self._refresh_capture_button(phase)
         spec = analysis_button_spec(self.current_task, self.busy)
         self.analyze_btn.configure(
             text=spec["text"],
             state=self.tk.NORMAL if spec["enabled"] else self.tk.DISABLED,
         )
+
+    def _refresh_capture_button(self, phase: str) -> None:
+        """根据截图子进程是否运行，切换「开始截图 / 结束截图」。"""
+        button = self._capture_buttons.get(phase)
+        if button is None:
+            return
+        proc = self.capture_procs.get(phase)
+        running = proc is not None and proc.poll() is None
+        button.configure(text=capture_button_label(running))
 
     def _refresh_capture_zone(self, phase: str) -> None:
         """重建某一采集区的缩略图卡片（每张图带「×」删除按钮）。"""
@@ -1414,12 +1490,39 @@ class DesktopApp:
         except Exception:
             pass
 
+    def _toggle_hotkey_capture(self, phase: str) -> None:
+        """截图按钮：未运行则开始，运行中则发送结束热键。"""
+        proc = self.capture_procs.get(phase)
+        if proc is not None and proc.poll() is None:
+            self._finish_hotkey_capture(phase)
+            return
+        self._start_hotkey_capture(phase)
+
+    def _finish_hotkey_capture(self, phase: str) -> None:
+        """结束截图：终止子进程并补写清单（合成热键无法触发子进程监听）。"""
+        if not self.current_task:
+            return
+        proc = self.capture_procs.get(phase)
+        if stop_capture_process(proc, self.current_task, phase):
+            # pump 线程会读到进程结束并投递 done token，统一在 _poll 里收尾刷新；
+            # 这里也立即刷新一次按钮，避免等待期间仍显示「结束截图」。
+            self._refresh_capture_button(phase)
+
     def _start_hotkey_capture(self, phase: str) -> None:
-        """启动快捷键截图子进程并自动最小化窗口；结束自动恢复并刷新。"""
+        """启动快捷键截图子进程并自动最小化窗口；结束自动恢复并刷新。
+
+        同一时刻只允许一个采集阶段截图：开始本阶段前，若另一阶段仍在截图，
+        先结束它，避免两轮注册相同全局热键导致同一批图被双写到 BEFORE/AFTER。
+        """
         if not self.current_task:
             return
         if has_report(self.current_task):
             return
+        # 阶段互斥：另一阶段在跑就先结束，避免同一次截图同时落入两轮。
+        other = other_capture_phase(phase)
+        other_proc = self.capture_procs.get(other)
+        if other_proc is not None and other_proc.poll() is None:
+            self._finish_hotkey_capture(other)
         if phase in getattr(self, "capture_procs", {}):
             proc = self.capture_procs[phase]
             if proc is not None and proc.poll() is None:
@@ -1430,6 +1533,7 @@ class DesktopApp:
         except (OSError, ValueError):
             return
         self.capture_procs[phase] = proc
+        self._refresh_capture_button(phase)
         self._minimize_window()
         label = "采集前" if phase == task.PHASE_BEFORE else "采集后"
         threading.Thread(
@@ -1663,7 +1767,7 @@ class DesktopApp:
         desc_width = description_column_width([str(row["description"]) for row in rows])
         self.task_tree.column("description", width=desc_width, stretch=False)
         for row in rows:
-            net = "\u200b" + format_net_delta(row["net_delta"])
+            net = home_change_text(row)
             self.task_tree.insert(
                 "",
                 "end",
@@ -2081,11 +2185,20 @@ class DesktopApp:
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         self._update_home_buttons()
+        if self._page == "detail":
+            self._refresh_collect_area()
 
     @staticmethod
     def _append_status(text: str) -> None:
         """保留调用点以维持子进程输出的处理流程，但不再展示状态文本。"""
         return
+
+    def _any_capture_running(self) -> bool:
+        """是否还有截图子进程在运行（含尚未被 done token 清理的已退出项）。"""
+        return any(
+            proc is not None and proc.poll() is None
+            for proc in self.capture_procs.values()
+        )
 
     def _poll(self) -> None:
         while True:
@@ -2095,9 +2208,12 @@ class DesktopApp:
                 break
             capture_phase = is_capture_done(item)
             if capture_phase is not None:
-                # 一轮快捷键截图结束：恢复窗口、刷新该轮缩略图与主页列表。
+                # 一轮快捷键截图结束：刷新该轮缩略图与主页列表。
                 self.capture_procs.pop(capture_phase, None)
-                self._restore_window()
+                # 仅在没有任何截图进程运行时才恢复窗口；否则阶段互斥结束旧轮的
+                # 延迟 done token 会把刚启动的新一轮截图窗口恢复出来遮挡游戏。
+                if not self._any_capture_running():
+                    self._restore_window()
                 if self.current_task:
                     self._refresh_capture_zone(capture_phase)
                     self._refresh_collect_area()

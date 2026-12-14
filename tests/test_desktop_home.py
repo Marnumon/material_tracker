@@ -113,6 +113,13 @@ def test_format_net_delta() -> None:
     assert desktop.format_net_delta(True) == "—"
 
 
+def test_home_change_text_hides_non_final_delta() -> None:
+    done = {"status": desktop.STATUS_DONE, "net_delta": 1000}
+    running = {"status": desktop.STATUS_RUNNING, "net_delta": 1000}
+    assert desktop.home_change_text(done) == "\u200b+1,000"
+    assert desktop.home_change_text(running) == "\u200b—"
+
+
 def test_task_start_time() -> None:
     assert desktop.task_start_time("20261213_133312") == "12-13 13:33"
     assert desktop.task_start_time("t1", {"created_at": "2026-01-02T03:04:05"}) == "01-02 03:04"
