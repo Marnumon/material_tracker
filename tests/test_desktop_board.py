@@ -143,6 +143,26 @@ def test_load_board_missing_analysis(tmp_path) -> None:
     assert desktop.load_board("t1", str(tmp_path / "none")) is None
 
 
+def test_load_board_marks_explicit_confirmations_only(tmp_path) -> None:
+    analysis_dir = _make_analysis(str(tmp_path), "t_confirm")
+    # 只确认「向阳花」（unmatched），「伞伞菌」（changed）保持待确认。
+    from inventory import material_confirmations
+
+    material_confirmations.save_confirmations(
+        "t_confirm", analysis_dir, ["向阳花", "不存在的材料"]
+    )
+    board = desktop.load_board("t_confirm", analysis_dir)
+    assert board is not None
+    by_id = {row["material_id"]: row for row in board["rows"]}
+    assert by_id["向阳花"]["confirmed"] is True
+    assert by_id["伞伞菌"]["confirmed"] is False
+    assert desktop.material_status_label(by_id["向阳花"]) == "已确认"
+    assert desktop.material_status_label(by_id["伞伞菌"]) == "待确认"
+    # 无效 id 不会出现在看板里（只是记录里多一项，不影响展示与判定）。
+    assert "不存在的材料" not in by_id
+    assert desktop.board_all_confirmed(board) is False
+
+
 def test_load_board_rows_follow_inventory_order(tmp_path) -> None:
     """看板行按背包顺序从上到下，而非按变化量大小。"""
     task_id = "t-order"

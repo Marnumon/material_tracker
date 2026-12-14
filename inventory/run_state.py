@@ -98,7 +98,7 @@ def initial_state(
         "running_pid": None,
         "heartbeat_at": None,
         "resume_count": 0,
-        # 用户对材料差异核对并保存修正后写入；是「完成」判定的第三个条件。
+        # 用户手动确认的时间；材料全部「已确认」时无需此标记也能判完成。
         "confirmed_at": None,
     }
 

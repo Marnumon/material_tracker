@@ -2,11 +2,14 @@
 
 主页以任务列表为中心：任务名 / 状态 / 净变化 / 开始时间 / 描述，
 可查看、新建、删除任务。状态只有「完成」和「进行中」两态：
-完成 = 已提交 BEFORE 与 AFTER 截图 + 已分析 + 用户核对后保存确认；其余皆为进行中。
+完成 = 已提交 BEFORE 与 AFTER 截图 + 已分析 + 材料全部「已确认」（或用户手动确认）；其余皆为进行中。
 详情页看展示材料增减：图标 + 显示名 + BEFORE/AFTER + 变化量，
-增加用绿色 +N、减少用红色 -N，无法可靠比较的单边材料用橙色标记为「无法比较」，
-绝不把缺口当成 0。双击数量可改、可删误识别、可补录漏识别；保存后只写
-corrections.json 及其派生产物，原始识别 JSON 与截图一律不动。
+增加用绿色 +N、减少用红色 -N，无法可靠比较的单边材料用橙色标记，
+绝不把缺口当成 0。状态列只有「已确认」「待确认」两种，完全由用户显式核对决定，
+与识别置信度、数量修改无关：双击数量可改、可删误识别、可补录漏识别，这些只写
+corrections.json（原始识别 JSON 与截图一律不动），不会自动确认；选中材料点「确认」、
+点「确认全部」、或双击状态列，才会写入 material_confirmations.json。
+底部按钮在分析前为「开始分析」，出报告后变「重新分析」，重跑会清空旧修正与旧确认。
 
 业务能力仍由 run.py / main.py / analyze.py / report_editor.py 提供，
 本模块只负责任务面板、看板渲染与编辑交互。
@@ -30,15 +33,17 @@ import threading
 import traceback
 import webbrowser
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import history
 import report_editor
 from inventory import (
+    corrections,
     display_names,
     excluded_materials,
     inventory_order,
     manifest,
+    material_confirmations,
     run_state,
     task,
     task_labels,
@@ -227,19 +232,43 @@ def task_start_time(task_id: str, state: dict[str, Any] | None = None) -> str:
     return ""
 
 
+NOT_CONFIRMED_LABEL = "待确认"
+CONFIRMED_LABEL = "已确认"
+
+
+def material_status_label(row: dict[str, Any]) -> str:
+    """材料状态只有两种：已确认 / 待确认。
+
+    只看用户是否显式确认（row["confirmed"]），与识别置信度、数量修改无关：
+    - 显式确认过 → 已确认
+    - 其余（含 needs_review、unmatched、改过数量但未确认）→ 待确认
+    """
+    return CONFIRMED_LABEL if row.get("confirmed") else NOT_CONFIRMED_LABEL
+
+
+def board_all_confirmed(board: dict[str, Any] | None) -> bool:
+    """看板里所有材料都「已确认」才为真；空看板不算完成。"""
+    return bool(
+        board
+        and board.get("rows")
+        and all(material_status_label(row) == CONFIRMED_LABEL for row in board["rows"])
+    )
+
+
 def infer_task_status(
     state: dict[str, Any] | None,
     has_before: bool,
     has_after: bool,
     has_report: bool,
+    materials_all_confirmed: bool = False,
 ) -> str:
     """面板只有两态：完成 / 进行中。
 
-    「完成」要求三点同时满足：已提交 BEFORE 截图、已提交 AFTER 截图、
-    已生成分析报告，并且用户核对后保存了最终确认（confirmed_at）。
-    缺任何一项（含采集/分析中途、失败、未确认、无状态文件）都是「进行中」。
+    「完成」要求：已提交 BEFORE 截图、已提交 AFTER 截图、已生成分析报告，
+    且材料全部「已确认」。历史 confirmed_at 不再参与判定；state 参数仅为
+    保持调用签名保留。缺任何一项（含采集/分析中途、失败、有待确认材料）都是「进行中」。
     """
-    if has_before and has_after and has_report and run_state.is_confirmed(state):
+    if has_before and has_after and has_report and materials_all_confirmed:
         return STATUS_DONE
     return STATUS_RUNNING
 
@@ -259,6 +288,7 @@ def build_task_rows(
     notes: dict[str, str] | None = None,
     state_loader: Callable[[str], dict[str, Any] | None] | None = None,
     has_frames: Callable[[str, str], bool] | None = None,
+    board_loader: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """聚合任务面板行：扫描全部任务，合并状态/汇总/显示名/备注。
 
@@ -273,6 +303,7 @@ def build_task_rows(
     notes = notes if notes is not None else task_meta.load()
     load_state = state_loader or run_state.load
     check_frames = has_frames or _default_has_frames
+    load_board_for = board_loader or load_board
 
     rows: list[dict[str, Any]] = []
     for task_id in scan_task_ids(root):
@@ -282,7 +313,11 @@ def build_task_rows(
         has_report = bool(summary.get("report_path")) or os.path.isfile(report_path)
         has_before = check_frames(task_id, task.PHASE_BEFORE)
         has_after = check_frames(task_id, task.PHASE_AFTER)
-        status = infer_task_status(state, has_before, has_after, has_report)
+        # 材料全部「已确认」即可判完成；有报告但没有看板数据时视为未确认。
+        board = load_board_for(task_id) if has_report else None
+        status = infer_task_status(
+            state, has_before, has_after, has_report, board_all_confirmed(board)
+        )
         delta = summary.get("net_delta")
         rows.append(
             {
@@ -368,6 +403,41 @@ def has_report(task_id: str) -> bool:
 def detail_mode(task_id: str) -> str:
     """按报告判定材料区状态（左侧截图区始终显示，与此无关）。"""
     return "board" if has_report(task_id) else "collect"
+
+
+def analysis_button_spec(task_id: str, busy: bool = False) -> dict[str, Any]:
+    """详情页分析按钮文案/可用性/提示：未出报告为「开始分析」，已出报告为「重新分析」。
+
+    有报告时按钮仍可点，用户无需回到看板或菜单即可用同一批截图重跑分析。
+    busy 是后台任务占用标记，与截图是否就绪分开判定。
+    """
+    before_ready = bool(phase_frames(task_id, task.PHASE_BEFORE))
+    after_ready = bool(phase_frames(task_id, task.PHASE_AFTER))
+    reanalyze = has_report(task_id)
+    if busy:
+        hint = "正在分析，请稍候"
+    elif not before_ready and not after_ready:
+        hint = "请为采集前和采集后各提交至少一张截图"
+    elif not (before_ready and after_ready):
+        hint = "还需提交另一轮截图后即可开始分析"
+    elif reanalyze:
+        hint = "已有分析结果；点「重新分析」会覆盖当前结果与此前修正"
+    else:
+        hint = "两轮截图已就绪，可开始分析"
+    return {
+        "text": "重新分析" if reanalyze else "开始分析",
+        "enabled": before_ready and after_ready and not busy,
+        "hint": hint,
+    }
+
+
+def clear_old_corrections(task_id: str) -> bool:
+    """重新分析前清空用户修正，使新一轮识别结果直接生效；失败返回 False。
+
+    只写 corrections.json，不碰原始识别 JSON 与截图。
+    """
+    analysis_dir = paths_for_task(task_id)["analysis_dir"]
+    return corrections.save_corrections(task_id, analysis_dir, []) is not None
 
 
 def create_new_task(now: Any = None) -> str:
@@ -502,6 +572,7 @@ def load_board(
     if not isinstance(applied, list):
         applied = []
     corrected_ids = {str(item.get("material_id", "")) for item in applied if isinstance(item, dict)}
+    confirmed_ids = material_confirmations.load_confirmations(directory)
 
     rows: list[dict[str, Any]] = []
     for item in comparison.get("net", []) or []:
@@ -524,6 +595,7 @@ def load_board(
                 "status": str(item.get("status", "ok")),
                 "reason": str(item.get("reason", "")),
                 "source": "user" if material_id in corrected_ids else "machine",
+                "confirmed": material_id in confirmed_ids,
                 "icon": material_icon_path(material_id),
             }
         )
@@ -546,6 +618,7 @@ def load_board(
                 "status": "needs_review",
                 "reason": str(item.get("reason", "")),
                 "source": "user" if material_id in corrected_ids else "machine",
+                "confirmed": material_id in confirmed_ids,
                 "icon": material_icon_path(material_id),
             }
         )
@@ -670,6 +743,22 @@ def save_board_edits(
     return report_editor.save_edited_report(
         task_id, analysis_dir, desired_before, desired_after, note
     )
+
+
+def save_material_confirmations(
+    task_id: str,
+    material_ids: Iterable[str],
+    analysis_dir: str | None = None,
+) -> bool:
+    """保存用户显式确认的材料集合；只写确认记录，不动识别证据与修正。"""
+    directory = analysis_dir or paths_for_task(task_id)["analysis_dir"]
+    return material_confirmations.save_confirmations(task_id, directory, material_ids)
+
+
+def clear_material_confirmations(task_id: str, analysis_dir: str | None = None) -> bool:
+    """清空任务确认记录（重新分析时调用）。"""
+    directory = analysis_dir or paths_for_task(task_id)["analysis_dir"]
+    return material_confirmations.clear_confirmations(directory)
 
 
 def status_text(task_id: str | None = None) -> str:
@@ -981,7 +1070,6 @@ class DesktopApp:
 
         self.current_task: str | None = None
         self.board: dict[str, Any] | None = None
-        self._pending: tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]] | None = None
         self.proc: subprocess.Popen | None = None
         self.proc_task: str | None = None
         self.capture_procs: dict[str, subprocess.Popen] = {}
@@ -1183,7 +1271,7 @@ class DesktopApp:
         ttk = self.ttk
         foot = ttk.Frame(self.page_detail, padding=(12, 8, 12, 12))
         foot.grid(row=2, column=0, sticky="ew")
-        self.analyze_btn = ttk.Button(foot, text="开始分析并查看差异", command=self._start_analysis)
+        self.analyze_btn = ttk.Button(foot, text="开始分析", command=self._start_analysis)
         self.analyze_btn.grid(row=0, column=0, padx=(0, 8))
         self.collect_status_var = tk.StringVar(value="")
         ttk.Label(foot, textvariable=self.collect_status_var, foreground=COLOR_MUTED).grid(
@@ -1191,24 +1279,17 @@ class DesktopApp:
         )
 
     def _refresh_collect_area(self) -> None:
-        """刷新采集区：两轮缩略图/计数、分析按钮可用性。"""
+        """刷新采集区：两轮缩略图/计数、分析按钮文案与可用性。"""
         if not self.current_task:
             return
         for phase in (task.PHASE_BEFORE, task.PHASE_AFTER):
             self._refresh_capture_zone(phase)
-        before_ready = bool(phase_frames(self.current_task, task.PHASE_BEFORE))
-        after_ready = bool(phase_frames(self.current_task, task.PHASE_AFTER))
-        ready = before_ready and after_ready and not has_report(self.current_task) and not self.busy
-        self.analyze_btn.configure(state=self.tk.NORMAL if ready else self.tk.DISABLED)
-        if not before_ready and not after_ready:
-            hint = "请为采集前和采集后各提交至少一张截图"
-        elif not (before_ready and after_ready):
-            hint = "还需提交另一轮截图后即可开始分析"
-        elif has_report(self.current_task):
-            hint = "已生成报告，截图区已锁定；如需改动请到看板重新分析"
-        else:
-            hint = "两轮截图已就绪，可开始分析"
-        self.collect_status_var.set(hint)
+        spec = analysis_button_spec(self.current_task, self.busy)
+        self.analyze_btn.configure(
+            text=spec["text"],
+            state=self.tk.NORMAL if spec["enabled"] else self.tk.DISABLED,
+        )
+        self.collect_status_var.set(spec["hint"])
 
     def _refresh_capture_zone(self, phase: str) -> None:
         """重建某一采集区的缩略图卡片（每张图带「×」删除按钮）。"""
@@ -1337,7 +1418,7 @@ class DesktopApp:
         if not self.current_task:
             return
         if has_report(self.current_task):
-            self.collect_status_var.set("已生成报告的任务不可增删截图；如需改动请到看板重新分析")
+            self.collect_status_var.set("已生成报告的任务不可增删截图；可用「重新分析」重跑当前截图")
             return
         if remove_phase_frame(self.current_task, phase, path):
             self.collect_status_var.set("已删除 1 张截图")
@@ -1347,14 +1428,23 @@ class DesktopApp:
         self._refresh_collect_area()
 
     def _start_analysis(self) -> None:
-        """两轮截图就绪后开始分析；清除旧确认，分析完成在看板区展示。"""
+        """两轮截图就绪后分析；已有报告则就地重新分析，覆盖旧结果与旧修正。"""
         if not self.current_task:
             return
         if not (phase_frames(self.current_task, task.PHASE_BEFORE) and phase_frames(self.current_task, task.PHASE_AFTER)):
             self.collect_status_var.set("采集前和采集后都需至少一张截图才能分析")
             return
+        reanalyze = has_report(self.current_task)
+        if reanalyze:
+            # 旧修正与旧确认会让 report_data 继续展示上一轮结果；重新分析要看到
+            # 本轮识别结果，必须先清掉两者（原始识别证据与截图不动）。
+            if not clear_old_corrections(self.current_task):
+                self.collect_status_var.set("清除旧修正失败，已取消重新分析")
+                return
+            clear_material_confirmations(self.current_task)
+            self._refresh_board()  # 旧确认已失效，立即回到「待确认」显示
         run_state.clear_confirmation(self.current_task)
-        self._run_kind("分析截图", "analyze", self.current_task)
+        self._run_kind("重新分析" if reanalyze else "分析截图", "analyze", self.current_task)
 
     def _build_detail_top(self) -> None:
         """整页共享的顶部栏：返回 / 任务名 / 摘要 / 图例。"""
@@ -1416,18 +1506,22 @@ class DesktopApp:
         ttk = self.ttk
         bottom = ttk.Frame(self.board_area, padding=(12, 8, 12, 12))
         bottom.grid(row=1, column=0, sticky="ew")
-        bottom.columnconfigure(6, weight=1)
+        bottom.columnconfigure(4, weight=1)
 
         self.delete_btn = ttk.Button(bottom, text="删除误识别", command=self._delete_material, state="disabled")
         self.delete_btn.grid(row=0, column=0, padx=(0, 4))
         self.add_btn = ttk.Button(bottom, text="补录材料", command=self._add_material)
         self.add_btn.grid(row=0, column=1, padx=4)
-        self.save_btn = ttk.Button(bottom, text="保存修正", command=self._save_edits)
-        self.save_btn.grid(row=0, column=2, padx=4)
+        self.confirm_btn = ttk.Button(
+            bottom, text="确认", command=self._confirm_selected, state="disabled"
+        )
+        self.confirm_btn.grid(row=0, column=2, padx=4)
+        self.confirm_all_btn = ttk.Button(bottom, text="确认全部", command=self._confirm_all)
+        self.confirm_all_btn.grid(row=0, column=3, padx=4)
 
         self.status_var = tk.StringVar(value="就绪")
         ttk.Label(bottom, textvariable=self.status_var, foreground=COLOR_MUTED).grid(
-            row=1, column=0, columnspan=7, sticky="w", pady=(8, 0)
+            row=1, column=0, columnspan=5, sticky="w", pady=(8, 0)
         )
 
     # ---------- 主页任务列表 ----------
@@ -1562,14 +1656,12 @@ class DesktopApp:
         for row in rows:
             material_id = row["material_id"]
             image = self._icon_image(row.get("icon", ""))
+            # 颜色只表示增减方向（绿增 / 红减 / 橙缺口），状态文本独立表达是否需要确认。
             if row["kind"] == "unmatched":
                 tag = "unmatched"
-                status = "无法比较"
             else:
                 tag = "increase" if int(row.get("delta") or 0) > 0 else "decrease"
-                status = "待复核" if row["status"] == "needs_review" else (
-                    "已修正" if row["source"] == "user" else "已识别"
-                )
+            status = material_status_label(row)
             self.tree.insert(
                 "",
                 "end",
@@ -1627,6 +1719,7 @@ class DesktopApp:
         row = self._selected_row()
         state = self.tk.NORMAL if row else self.tk.DISABLED
         self.delete_btn.configure(state=state)
+        self.confirm_btn.configure(state=state)
 
     # ---------- 编辑 ----------
     def _desired(self) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]] | None:
@@ -1636,21 +1729,26 @@ class DesktopApp:
         after = {key: dict(value) for key, value in self.board["desired_after"].items()}
         return before, after
 
-    # Treeview 的数据列：#0=材料（图标+名称），#1/#2=可编辑数量，其余只读。
+    # Treeview 的数据列：#0=材料（图标+名称），#1/#2=可编辑数量，
+    # #3=变化（只读），#4=状态（双击即确认该材料）。
     _EDITABLE_COLUMNS = {"#1": "before", "#2": "after"}
+    _STATUS_COLUMN = "#4"
 
     def _on_cell_double_click(self, event: Any) -> None:
-        """双击 before/after 单元格就地编辑；其它列与空白区忽略。"""
+        """双击数量列就地编辑；双击状态列直接确认；其它列与空白区忽略。"""
         if self.tree.identify_region(event.x, event.y) != "cell":
             return
         column = self.tree.identify_column(event.x)
-        field = self._EDITABLE_COLUMNS.get(column)
-        if field is None:
-            return
         iid = self.tree.identify_row(event.y)
         rows = self.board["rows"] if self.board else []
         row = next((item for item in rows if item["material_id"] == iid), None)
         if row is None:
+            return
+        if column == self._STATUS_COLUMN:
+            self._confirm_materials([row["material_id"]])
+            return
+        field = self._EDITABLE_COLUMNS.get(column)
+        if field is None:
             return
         self._open_cell_editor(iid, column, field, row)
 
@@ -1687,7 +1785,7 @@ class DesktopApp:
         editor.bind("<FocusOut>", lambda _event: finish(cancel=False))
 
     def _commit_cell_value(self, row: dict[str, Any], field: str, raw: str) -> bool:
-        """校验并提交：只允许非负整数，变化量交给 apply_inline_quantity 重算。"""
+        """校验并提交：只允许非负整数，变化量重算后立即落盘并确认。"""
         value = _int(raw, -1)
         if value < 0:
             return False
@@ -1697,18 +1795,16 @@ class DesktopApp:
         before, after = desired
         material_id = row["material_id"]
         updated = apply_inline_quantity(row, field, value)
-        # 同步可编辑快照，供保存时按 raw→desired 求差。
+        # 同步可编辑快照，保存时按 raw→desired 求差。
         target = before if field == "before" else after
         target.setdefault(material_id, {"quantity": value, "stack_count": 1})["quantity"] = value
         for index, item in enumerate(self.board["rows"]):
             if item["material_id"] == material_id:
                 self.board["rows"][index] = updated
                 break
-        self._pending = (before, after)
-        self._render_board()
         phase = "采集前" if field == "before" else "采集后"
-        self.status_var.set(
-            f"{row['display']} 的{phase}改为 {value}，变化已自动结算；点「保存修正」生效"
+        self._save_now(
+            before, after, f"{row['display']} 的{phase}改为 {value}，变化已自动结算"
         )
         return True
 
@@ -1725,8 +1821,7 @@ class DesktopApp:
         before, after = desired
         before.pop(material_id, None)
         after.pop(material_id, None)
-        self._pending = (before, after)
-        self.status_var.set(f"已标记删除 {material_id}，点「保存修正」生效")
+        self._save_now(before, after, f"已删除 {material_id}")
 
     def _add_material(self) -> None:
         desired = self._desired()
@@ -1769,9 +1864,11 @@ class DesktopApp:
             material_id = material_var.get().strip()
             target = before if phase_var.get() == "before" else after
             target[material_id] = {"quantity": qty, "stack_count": 1}
-            self._pending = (before, after)
-            self.status_var.set(f"已补录 {material_id}（{phase_var.get().upper()}={qty}），点「保存修正」生效")
-            dialog.destroy()
+            saved = self._save_now(
+                before, after, f"已补录 {material_id}（{phase_var.get().upper()}={qty}）"
+            )
+            if saved:
+                dialog.destroy()
 
         btn_frame = ttk.Frame(dialog, padding=12)
         btn_frame.grid(row=4, column=0, columnspan=2, sticky="e")
@@ -1793,26 +1890,58 @@ class DesktopApp:
             ids.update(self.board["desired_after"])
         return {item for item in ids if item and not excluded_materials.is_excluded(item)}
 
-    def _save_edits(self) -> None:
-        """核对完成后确认：有修正先落盘，再写入最终确认；无修正视为核对无误直接确认。"""
+    def _save_now(
+        self,
+        before: dict[str, dict[str, int]],
+        after: dict[str, dict[str, int]],
+        action: str,
+    ) -> bool:
+        """每次编辑后立即保存修正；确认状态独立，不因改数量而改变。"""
         if not self.current_task or self.board is None:
-            return
-        pending = getattr(self, "_pending", None)
-        applied_text = ""
-        if pending is not None:
-            before, after = pending
-            result = save_board_edits(self.current_task, before, after)
-            if not result.get("ok"):
-                errors = result.get("errors", [])
-                self.status_var.set("保存失败：" + "；".join(str(item) for item in errors))
-                return
-            self._pending = None
-            applied_text = f"已保存 {len(result.get('applied', []))} 条修正；"
-        # 保存成功或核对无误：都记为「用户已核对确认」，任务进入完成态。
-        run_state.mark_confirmed(self.current_task)
-        self._refresh_task_list()
+            return False
+        result = save_board_edits(self.current_task, before, after)
+        if not result.get("ok"):
+            errors = result.get("errors", [])
+            self.status_var.set("保存失败：" + "；".join(str(item) for item in errors))
+            self._refresh_board()  # 回滚到磁盘现有结果，避免界面与落盘数据不一致
+            return False
         self._refresh_board()
-        self.status_var.set(applied_text + "已确认完成；原始识别证据未改动")
+        self._refresh_task_list()
+        self.status_var.set(f"{action}；已自动保存，确认状态未变")
+        return True
+
+    # ---------- 显式核对确认 ----------
+    def _confirm_materials(self, material_ids: list[str]) -> None:
+        """把指定材料标记为已确认：保留已有确认，只增不减；落盘后刷新。"""
+        if not self.current_task or self.board is None or not material_ids:
+            return
+        analysis_dir = paths_for_task(self.current_task)["analysis_dir"]
+        existing = material_confirmations.load_confirmations(analysis_dir)
+        wanted = {str(item) for item in material_ids}
+        wanted.discard("")
+        # 只允许确认当前看板里存在的材料，避免残留 id 混进记录。
+        current_ids = {row["material_id"] for row in self.board["rows"]}
+        merged = existing | (wanted & current_ids)
+        if not save_material_confirmations(self.current_task, merged, analysis_dir):
+            self.status_var.set("确认失败：无法写入确认记录")
+            return
+        self._refresh_board()
+        self._refresh_task_list()
+        total = len(self.board["rows"]) if self.board else 0
+        self.status_var.set(f"已确认 {len(wanted & current_ids)} 项；共 {len(merged)}/{total} 项已确认")
+
+    def _confirm_selected(self) -> None:
+        row = self._selected_row()
+        if row is None:
+            self.status_var.set("请先选中一行材料")
+            return
+        self._confirm_materials([row["material_id"]])
+
+    def _confirm_all(self) -> None:
+        if self.board is None or not self.board["rows"]:
+            self.status_var.set("当前没有可确认的材料")
+            return
+        self._confirm_materials([row["material_id"] for row in self.board["rows"]])
 
     # ---------- 后台任务（新建采集 / 重新分析，子进程执行） ----------
     def _set_busy(self, busy: bool) -> None:
@@ -1946,10 +2075,8 @@ class DesktopApp:
             return False
 
     def _analyze(self) -> None:
-        if self.current_task:
-            # 重新分析会让原确认失效：任务回到「进行中」，待用户重新核对再确认。
-            run_state.clear_confirmation(self.current_task)
-            self._run_kind("重新分析", "analyze", self.current_task)
+        """菜单入口：与详情页分析按钮共用同一套重新分析逻辑。"""
+        self._start_analysis()
 
     def _open_report(self) -> None:
         if not self.current_task:

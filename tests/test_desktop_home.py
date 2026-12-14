@@ -8,22 +8,89 @@ import desktop
 from inventory import run_state, task
 
 
-def _confirmed(state: dict[str, object] | None = None) -> dict[str, object]:
-    base = dict(state or {})
-    base["confirmed_at"] = "2026-12-13T14:00:00"
-    return base
-
-
-def test_infer_task_status_requires_three_conditions_and_confirmation() -> None:
-    # 缺任一证据或没有用户确认，都是进行中。
-    assert desktop.infer_task_status(_confirmed(), True, True, True) == desktop.STATUS_DONE
-    assert desktop.infer_task_status(_confirmed(), False, True, True) == desktop.STATUS_RUNNING
-    assert desktop.infer_task_status(_confirmed(), True, False, True) == desktop.STATUS_RUNNING
-    assert desktop.infer_task_status(_confirmed(), True, True, False) == desktop.STATUS_RUNNING
-    # 没有确认标记（即使 done 状态 + 三项齐全）仍是进行中：历史任务需重新核对确认。
-    assert desktop.infer_task_status({"status": "done"}, True, True, True) == desktop.STATUS_RUNNING
-    assert desktop.infer_task_status(None, True, True, True) == desktop.STATUS_RUNNING
+def test_infer_task_status_requires_materials_all_confirmed() -> None:
+    # 三项证据齐全 + 材料全部已确认 -> 完成。
+    assert desktop.infer_task_status(
+        None, True, True, True, materials_all_confirmed=True
+    ) == desktop.STATUS_DONE
+    # 三项证据齐全但仍有材料待确认 -> 进行中。
+    assert desktop.infer_task_status(
+        None, True, True, True, materials_all_confirmed=False
+    ) == desktop.STATUS_RUNNING
+    # 历史 confirmed_at / done 状态不再参与判定，历史任务按材料状态重判。
+    old_state = {"status": "done", "confirmed_at": "2026-12-13T14:00:00"}
+    assert desktop.infer_task_status(
+        old_state, True, True, True, materials_all_confirmed=False
+    ) == desktop.STATUS_RUNNING
+    assert desktop.infer_task_status(
+        old_state, True, True, True, materials_all_confirmed=True
+    ) == desktop.STATUS_DONE
+    # 缺任一证据都不能判完成，即使材料全已确认。
+    assert desktop.infer_task_status(
+        None, False, True, True, materials_all_confirmed=True
+    ) == desktop.STATUS_RUNNING
+    assert desktop.infer_task_status(
+        None, True, False, True, materials_all_confirmed=True
+    ) == desktop.STATUS_RUNNING
+    assert desktop.infer_task_status(
+        None, True, True, False, materials_all_confirmed=True
+    ) == desktop.STATUS_RUNNING
     assert desktop.infer_task_status(None, False, False, False) == desktop.STATUS_RUNNING
+
+
+def test_board_all_confirmed_requires_every_row() -> None:
+    ok = {"kind": "changed", "status": "ok", "confirmed": True}
+    assert desktop.board_all_confirmed({"rows": [ok, {**ok, "status": "needs_review"}]}) is True
+    assert desktop.board_all_confirmed(
+        {"rows": [ok, {"kind": "unmatched", "status": "needs_review", "confirmed": False}]}
+    ) is False
+    assert desktop.board_all_confirmed({"rows": []}) is False
+    assert desktop.board_all_confirmed(None) is False
+
+
+def test_material_status_label_depends_only_on_explicit_confirm() -> None:
+    """状态只看显式确认：改数量、识别状态、缺口都不能自动确认。"""
+    base = {"kind": "changed", "status": "ok", "source": "machine"}
+    assert desktop.material_status_label({**base, "confirmed": True}) == "已确认"
+    assert desktop.material_status_label({**base, "confirmed": False}) == "待确认"
+    # 即便识别正常、用户改过数量，未确认仍是待确认。
+    assert desktop.material_status_label(
+        {**base, "source": "user", "delta": -5, "confirmed": False}
+    ) == "待确认"
+    # 即便 needs_review / unmatched，显式确认后也是已确认。
+    assert desktop.material_status_label(
+        {"kind": "unmatched", "status": "needs_review", "confirmed": True}
+    ) == "已确认"
+
+
+def test_build_task_rows_completes_when_all_materials_confirmed(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
+    (tmp_path / "t_auto").mkdir()
+    board = {"rows": [{"kind": "changed", "status": "ok", "confirmed": True}]}
+    kwargs = dict(
+        summaries=[{"task_id": "t_auto", "report_path": "/x/report.html"}],
+        labels={},
+        notes={},
+        state_loader=lambda _tid: {"status": "analyzing"},  # 没有手动确认标记
+        has_frames=lambda _tid, _phase: True,
+    )
+    rows = desktop.build_task_rows(
+        str(tmp_path), board_loader=lambda _tid: board, **kwargs
+    )
+    assert rows[0]["status"] == desktop.STATUS_DONE
+
+    # 任意一条未确认（哪怕识别正常）都回到进行中。
+    board["rows"].append({"kind": "changed", "status": "ok", "confirmed": False})
+    rows = desktop.build_task_rows(
+        str(tmp_path), board_loader=lambda _tid: board, **kwargs
+    )
+    assert rows[0]["status"] == desktop.STATUS_RUNNING
+
+    # 空看板不应该凭空判完成。
+    rows = desktop.build_task_rows(
+        str(tmp_path), board_loader=lambda _tid: {"rows": []}, **kwargs
+    )
+    assert rows[0]["status"] == desktop.STATUS_RUNNING
 
 
 def test_status_labels_are_two_chinese_states() -> None:
@@ -67,8 +134,12 @@ def test_build_task_rows_merges_status_labels_notes(tmp_path, monkeypatch) -> No
         summaries=summaries,
         labels={"t_done": "雪地测试"},
         notes={"t_todo": "待核对"},
-        state_loader=lambda tid: _confirmed() if tid == "t_done" else {"status": "waiting_after"},
+        state_loader=lambda _tid: None,
         has_frames=frames,
+            board_loader=lambda tid: (
+                {"rows": [{"kind": "changed", "status": "ok", "confirmed": True}]}
+                if tid == "t_done" else None
+            ),
     )
     by_id = {row["task_id"]: row for row in rows}
     assert by_id["t_done"]["status"] == desktop.STATUS_DONE
