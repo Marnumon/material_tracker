@@ -78,7 +78,6 @@ def test_build_task_rows_completes_when_all_materials_confirmed(tmp_path, monkey
     board = {"rows": [{"kind": "changed", "status": "ok", "confirmed": True}]}
     kwargs = dict(
         summaries=[{"task_id": "t_auto"}],
-        labels={},
         notes={},
         state_loader=lambda _tid: {"status": "analyzing"},  # 没有手动确认标记
         has_frames=lambda _tid, _phase: True,
@@ -107,8 +106,8 @@ def test_status_labels_are_two_chinese_states() -> None:
 
 
 def test_format_net_delta() -> None:
-    assert desktop.format_net_delta(1000000) == "+1.000.000"
-    assert desktop.format_net_delta(-220299) == "-220.299"
+    assert desktop.format_net_delta(1000000) == "+1,000,000"
+    assert desktop.format_net_delta(-220299) == "-220,299"
     assert desktop.format_net_delta(0) == "0"
     assert desktop.format_net_delta(None) == "—"
     assert desktop.format_net_delta(True) == "—"
@@ -142,18 +141,17 @@ def test_build_task_rows_merges_status_labels_notes(tmp_path, monkeypatch) -> No
     rows = desktop.build_task_rows(
         str(tmp_path),
         summaries=summaries,
-        labels={"t_done": "雪地测试"},
         notes={"t_todo": "待核对"},
         state_loader=lambda _tid: None,
         has_frames=frames,
-            board_loader=lambda tid: (
-                {"rows": [{"kind": "changed", "status": "ok", "confirmed": True}]}
-                if tid == "t_done" else None
-            ),
+        board_loader=lambda tid: (
+            {"rows": [{"kind": "changed", "status": "ok", "confirmed": True}]}
+            if tid == "t_done" else None
+        ),
     )
     by_id = {row["task_id"]: row for row in rows}
     assert by_id["t_done"]["status"] == desktop.STATUS_DONE
-    assert by_id["t_done"]["name"] == "雪地测试"
+    assert by_id["t_done"]["name"] == "t_done"  # 任务名直接用原始 task_id
     assert by_id["t_done"]["net_delta"] == 5000
     assert by_id["t_done"]["can_view"] is True
     # 未确认任务：即使有报告也是进行中。
@@ -161,18 +159,17 @@ def test_build_task_rows_merges_status_labels_notes(tmp_path, monkeypatch) -> No
     assert by_id["t_todo"]["description"] == "待核对"
 
 
-def test_build_task_rows_time_label_has_no_net_delta(tmp_path, monkeypatch) -> None:
+def test_build_task_rows_name_is_raw_task_id(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
     (tmp_path / "20261213_133312").mkdir()
     rows = desktop.build_task_rows(
         str(tmp_path),
         summaries=[{"task_id": "20261213_133312", "net_delta": 52869}],
-        labels={},
         notes={},
         state_loader=lambda tid: None,
         has_frames=lambda tid, phase: False,
     )
-    assert rows[0]["name"] == "12-13 13:33"
+    assert rows[0]["name"] == "20261213_133312"
 
 
 def test_build_command_variants() -> None:

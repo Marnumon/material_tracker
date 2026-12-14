@@ -39,6 +39,13 @@ def test_analysis_button_spec_missing_frames_and_busy(monkeypatch) -> None:
     assert busy["enabled"] is False
 
 
+def test_candidate_material_ids_exclude_existing_and_follow_inventory_order() -> None:
+    candidates = desktop.candidate_material_ids(
+        {"喵喵草", "已有材料", "向阳花"}, {"已有材料"}
+    )
+    assert candidates == ["向阳花", "喵喵草"]
+
+
 def test_clear_old_corrections_keeps_raw_evidence(tmp_path, monkeypatch) -> None:
     """重新分析清掉旧修正，但原始识别证据文件不被改动。"""
     analysis_dir = str(tmp_path / "analysis")

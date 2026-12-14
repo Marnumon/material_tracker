@@ -12,18 +12,18 @@ def test_inventory_order_matches_backpack() -> None:
     assert inventory_order.INVENTORY_ORDER[-4:] == (
         "黑晶琉璃", "黄石榴石", "蓝晶碧玺", "紫莲刚玉",
     )
-    assert len(inventory_order.INVENTORY_ORDER) == 39
-    assert len(set(inventory_order.INVENTORY_ORDER)) == 39
+    assert len(inventory_order.INVENTORY_ORDER) == 41
+    assert len(set(inventory_order.INVENTORY_ORDER)) == 41
 
 
 def test_sort_key_unknown_ids_go_last() -> None:
     known = [inventory_order.sort_key(mid) for mid in ("向阳花", "喵喵草", "伞伞菌", "紫莲刚玉")]
     assert known == sorted(known)
 
-    unknown = inventory_order.sort_key("星霜花")
+    unknown = inventory_order.sort_key("未知材料")
     assert unknown[0] == len(inventory_order.INVENTORY_ORDER)
     assert unknown > inventory_order.sort_key("紫莲刚玉")
-    assert inventory_order.sort_key("雪菇") > unknown  # 名单外按 id 字典序
+    assert inventory_order.sort_key("aaa") < inventory_order.sort_key("zzz")  # 名单外按 id 字典序
 
 
 def test_sort_rows_sorts_in_place_by_material_id() -> None:
@@ -36,5 +36,5 @@ def test_sort_rows_sorts_in_place_by_material_id() -> None:
     result = inventory_order.sort_rows(rows)
     assert result is rows
     assert [row["material_id"] for row in result] == [
-        "向阳花", "喵喵草", "紫莲刚玉", "星霜花",
+        "向阳花", "喵喵草", "星霜花", "紫莲刚玉",
     ]

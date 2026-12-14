@@ -42,9 +42,9 @@ from inventory import (
     inventory_order,
     manifest,
     material_confirmations,
+    manual_rows,
     run_state,
     task,
-    task_labels,
     task_meta,
 )
 from modules import storage
@@ -68,6 +68,13 @@ ROW_HEIGHT = 32
 # 详情页左侧截图区固定宽度；右侧材料列表吸收其余空间。
 CAPTURE_COLUMN_WIDTH = 230
 
+# 软件窗口图标：取自材料图标里的向阳花，裁掉透明边距后逐帧生成多尺寸 ICO，
+# 覆盖 tkinter 默认羽毛图标；Windows 任务栏取 32px 帧时也能保持清晰。
+APP_ICON_SOURCE = os.path.join(
+    PROJECT_ROOT, "resources", "material_icons", "向阳花.webp"
+)
+APP_ICON_FILE = os.path.join(PROJECT_ROOT, "resources", "app_icon.ico")
+
 # 采集物分两类：这四种 material_id 归为「矿」，其余归为「花」。
 # 用稳定的 material_id（而非显示名）判定，改显示名不影响分类。
 ORE_MATERIAL_IDS = frozenset({"黑晶琉璃", "黄石榴石", "蓝晶碧玺", "紫莲刚玉"})
@@ -77,6 +84,17 @@ COLOR_INCREASE = "#1b8f3a"
 COLOR_DECREASE = "#c62828"
 COLOR_UNMATCHED = "#9a6700"
 COLOR_MUTED = "#666666"
+
+# ---- 主页任务列表布局 ----
+# 任务列表统一黑字，不再按净变化增减上色；主页按钮保持默认大小。
+TASK_TEXT_COLOR = "#000000"
+# 固定列宽（stretch=False）：总和略大于最小窗口可用宽度，保证默认窗口仍有横向滑动量。
+TASK_COLUMN_WIDTHS = {"name": 210, "status": 90, "net": 140, "start": 130}
+DESC_MIN_WIDTH = 300  # 描述为空时的列宽，撑出基础滑动量
+DESC_MAX_WIDTH = 700  # 描述列上限，避免长描述把表格撑得无限宽
+DESC_FREE_CHARS = 32  # 基础宽度内可容纳的视觉字符数（半角算 1、全角算 2）
+DESC_PX_PER_CHAR = 9
+DESC_MAX_CHARS = 80  # 描述输入上限，防止无限长文本
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -278,14 +296,14 @@ def _default_has_frames(task_id: str, phase: str) -> bool:
 def build_task_rows(
     tasks_dir: str | None = None,
     summaries: list[dict[str, Any]] | None = None,
-    labels: dict[str, str] | None = None,
     notes: dict[str, str] | None = None,
     state_loader: Callable[[str], dict[str, Any] | None] | None = None,
     has_frames: Callable[[str, str], bool] | None = None,
     board_loader: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """聚合任务面板行：扫描全部任务，合并状态/汇总/显示名/备注。
+    """聚合任务面板行：扫描全部任务，合并状态/汇总/备注。
 
+    任务名直接用原始 task_id（已有开始时间列与按新到旧排序，无需映射）。
     依赖全部可注入，便于纯逻辑测试（不触碰真实目录与截图）。
     """
     root = tasks_dir or task.TASKS_DIR
@@ -293,7 +311,6 @@ def build_task_rows(
         str(item.get("task_id")): item
         for item in (summaries if summaries is not None else history.collect_tasks(root))
     }
-    labels = labels if labels is not None else task_labels.load()
     notes = notes if notes is not None else task_meta.load()
     load_state = state_loader or run_state.load
     check_frames = has_frames or _default_has_frames
@@ -316,7 +333,7 @@ def build_task_rows(
         rows.append(
             {
                 "task_id": task_id,
-                "name": task_labels.display_label(task_id, summary, labels),
+                "name": task_id,
                 "status": status,
                 "status_label": STATUS_LABELS.get(status, status),
                 "net_delta": delta if isinstance(delta, int) and not isinstance(delta, bool) else None,
@@ -330,8 +347,18 @@ def build_task_rows(
     return rows
 
 
+def candidate_material_ids(known: Iterable[str], existing: Iterable[str]) -> list[str]:
+    """补录候选：已知材料里排除当前材料列表已显示的材料。
+
+    快照里已有但未显示的材料仍可作为候选；加入时只补一行展示，不覆盖数量。
+    """
+    existing_ids = {str(item) for item in existing if str(item)}
+    candidates = {str(item) for item in known if str(item)} - existing_ids
+    return sorted(candidates, key=inventory_order.sort_key)
+
+
 def format_net_delta(value: Any) -> str:
-    """任务面板净变化：增加 +N、减少 -N、未知显示破折号；数量带点号分组。"""
+    """任务面板净变化：增加 +N、减少 -N、未知显示破折号；数量用英文逗号分组。"""
     if isinstance(value, bool) or not isinstance(value, int):
         return "—"
     if value > 0:
@@ -339,6 +366,25 @@ def format_net_delta(value: Any) -> str:
     if value < 0:
         return "-" + format_count(abs(value))
     return "0"
+
+
+def description_column_width(descriptions: list[str]) -> int:
+    """按最长描述估算列宽：空描述给基础宽度，长描述增长但有上限。
+
+    中文按双宽字符估算。保证最小窗口下即使全空也有基础滑动量，
+    描述变长可滑量增大，但受 DESC_MAX_WIDTH 约束。
+    """
+    widest = 0
+    for text in descriptions:
+        units = sum(2 if ord(ch) > 0x7f else 1 for ch in text)
+        widest = max(widest, units)
+    extra = max(0, widest - DESC_FREE_CHARS) * DESC_PX_PER_CHAR
+    return min(DESC_MAX_WIDTH, DESC_MIN_WIDTH + extra)
+
+
+def needs_horizontal_scrollbar(table_width: int, viewport_width: int) -> bool:
+    """表格总宽超过可视宽度才显示横向滚动条；窗口够大则隐藏。"""
+    return table_width > viewport_width
 
 
 # ---- 图片查看器辅助（纯函数，便于测试）----
@@ -611,6 +657,34 @@ def load_board(
             }
         )
 
+    # 用户补录的材料：快照里已有但因前后数量相同未进入 comparison，
+    # 仅按已有数量补一行到列表，不把缺失侧当 0、也不生成修正。
+    manual_ids = manual_rows.load_manual_rows(directory)
+    listed_ids = {row["material_id"] for row in rows}
+    for material_id in sorted(manual_ids - listed_ids):
+        if not material_id or excluded_materials.is_excluded(material_id):
+            continue
+        before_qty = before_mats.get(material_id, {}).get("quantity")
+        after_qty = after_mats.get(material_id, {}).get("quantity")
+        if before_qty is None and after_qty is None:
+            continue
+        paired = before_qty is not None and after_qty is not None
+        rows.append(
+            {
+                "material_id": material_id,
+                "display": display_names.display_name(material_id, names),
+                "before": before_qty,
+                "after": after_qty,
+                "delta": (after_qty - before_qty) if paired else None,
+                "kind": "changed" if paired else "unmatched",
+                "status": "ok" if paired else "needs_review",
+                "reason": "用户补录",
+                "source": "user",
+                "confirmed": material_id in confirmed_ids,
+                "icon": material_icon_path(material_id),
+            }
+        )
+
     # 按游戏背包默认顺序排列，方便用户对照背包逐项核对；不用变化量排序。
     inventory_order.sort_rows(rows)
     return {
@@ -627,7 +701,7 @@ def load_board(
 
 
 def format_count(value: int) -> str:
-    """把整数按三位加点号分组，便于读取位数：1000000 -> 1.000.000。
+    """把整数按三位用英文逗号分组，便于读取位数：1000000 -> 1,000,000。
 
     仅用于展示；编辑与计算始终用纯整数，分隔符只是渲染结果。
     """
@@ -637,11 +711,11 @@ def format_count(value: int) -> str:
     while digits:
         parts.append(digits[-3:])
         digits = digits[:-3]
-    return sign + ".".join(reversed(parts))
+    return sign + ",".join(reversed(parts))
 
 
 def format_delta(row: dict[str, Any]) -> str:
-    """变化量文本：增加 +N，减少 -N，无法比较显示破折号；数量按千分位点号分组。"""
+    """变化量文本：增加 +N，减少 -N，无法比较显示破折号；数量按千分位逗号分组。"""
     if row.get("kind") == "unmatched" or row.get("delta") is None:
         return "—"
     delta = _int(row.get("delta", 0))
@@ -675,15 +749,15 @@ def category_net_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def format_category_summary(totals: dict[str, int]) -> str:
-    """生成「矿 X - 花 Y」文本，数量用 format_count 千分位格式，含正负号。"""
+    """生成「[矿] X - [花] Y」文本，数量用 format_count 千分位格式，含正负号。"""
     def signed(value: int) -> str:
         if value > 0:
-            return "+" + format_count(value)
+            return "+ " + format_count(value)
         if value < 0:
             return "-" + format_count(abs(value))
         return "0"
 
-    return f"矿 {signed(_int(totals.get('ore', 0)))} - 花 {signed(_int(totals.get('flower', 0)))}"
+    return f"[矿] {signed(_int(totals.get('ore', 0)))} - [花] {signed(_int(totals.get('flower', 0)))}"
 
 
 def row_color(row: dict[str, Any]) -> str:
@@ -1044,6 +1118,7 @@ class DesktopApp:
         except ImportError:
             self._image = None
             self._imagetk = None
+        self._apply_app_icon()
 
         self.current_task: str | None = None
         self.board: dict[str, Any] | None = None
@@ -1069,6 +1144,22 @@ class DesktopApp:
         self._show_home()
         self.root.after(100, self._poll)
 
+    def _apply_app_icon(self) -> None:
+        """用向阳花替换 tkinter 默认羽毛图标；图标读取失败不影响程序启动。"""
+        # Windows 任务栏优先使用 .ico；图片由 APP_ICON_SOURCE 转换而来。
+        # Windows 直接交给 ICO，让系统按当前 DPI 选择对应尺寸，
+        # 避免 iconphoto 的单一大图被 Windows 再次缩放而发虚。
+        if sys.platform == "win32" and os.path.isfile(APP_ICON_FILE):
+            with contextlib.suppress(Exception):
+                self.root.iconbitmap(APP_ICON_FILE)
+            return
+        icon_path = APP_ICON_FILE if os.path.isfile(APP_ICON_FILE) else APP_ICON_SOURCE
+        if self.has_pil and os.path.isfile(icon_path):
+            with contextlib.suppress(Exception):
+                image = self._image.open(icon_path).convert("RGBA")
+                self._app_icon_photo = self._imagetk.PhotoImage(image)
+                self.root.iconphoto(True, self._app_icon_photo)
+
     # ---------- 页面切换 ----------
     def _show_home(self) -> None:
         self._page = "home"
@@ -1084,8 +1175,10 @@ class DesktopApp:
         if has_report(task_id):
             self._select_task(task_id)
         else:
-            self._show_empty("提交采集前/采集后截图并分析后，这里显示材料差异")
+            self._show_empty("上传采集前后的背包截图，并点击【开始分析】获取对比结果")
         self.page_detail.tkraise()
+        # 页面抬起后下一轮事件循环再配置一次，首次新建进入时才能拿到真实尺寸。
+        self.page_detail.after_idle(self._refresh_empty_placeholder_layout)
 
     # ---------- 构建：主页任务面板 ----------
     def _build_home(self) -> None:
@@ -1093,10 +1186,16 @@ class DesktopApp:
         ttk = self.ttk
         page = self.page_home
         page.columnconfigure(0, weight=1)
+        # 覆盖 __init__ 里为叠放页面设置的 row0 weight=1：按钮栏不伸展，
+        # 否则这一行会被窗口高度撑大，按钮上下出现大片空白。
+        page.rowconfigure(0, weight=0)
         page.rowconfigure(1, weight=1)
 
-        # 主操作按钮栏（应用名已在窗口标题展示，不再重复放标题）
-        bar = ttk.Frame(page, padding=(14, 8, 12, 8))
+        # 主操作按钮栏：恢复按钮到原大小，收紧上下留白让列表上移。
+        style = ttk.Style()
+        style.configure("Home.Treeview", foreground=TASK_TEXT_COLOR, fieldbackground="#ffffff")
+        style.configure("Home.Treeview.Heading", foreground=TASK_TEXT_COLOR)
+        bar = ttk.Frame(page, padding=(14, 6, 12, 6))
         bar.grid(row=0, column=0, sticky="ew")
         self.view_btn = ttk.Button(bar, text="查看任务", command=self._view_selected, state="disabled")
         self.view_btn.grid(row=0, column=0, padx=(0, 4))
@@ -1112,24 +1211,36 @@ class DesktopApp:
         frame.grid(row=1, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
-        columns = ("status", "net", "start", "description")
-        self.task_tree = ttk.Treeview(frame, columns=columns, show="tree headings", height=18)
-        self.task_tree.heading("#0", text="任务名")
-        self.task_tree.heading("status", text="状态")
-        self.task_tree.heading("net", text="净变化")
-        self.task_tree.heading("start", text="开始时间")
-        self.task_tree.heading("description", text="描述")
-        self.task_tree.column("#0", width=180, stretch=True)
-        self.task_tree.column("status", width=90, anchor="center")
-        self.task_tree.column("net", width=140, anchor="center")
-        self.task_tree.column("start", width=130, anchor="center")
-        self.task_tree.column("description", width=280, stretch=True)
-        self.task_tree.tag_configure("increase", foreground=COLOR_INCREASE)
-        self.task_tree.tag_configure("decrease", foreground=COLOR_DECREASE)
-        scroll = ttk.Scrollbar(frame, orient="vertical", command=self.task_tree.yview)
-        self.task_tree.configure(yscrollcommand=scroll.set)
+        columns = ("name", "status", "net", "start", "description")
+        # 不用 tree 列：tree 列会为层级图标预留缩进，导致任务名与表头错位。
+        self.task_tree = ttk.Treeview(
+            frame, columns=columns, show="headings", height=18, style="Home.Treeview"
+        )
+        for text_col, text in (
+            ("name", "任务名"),
+            ("status", "状态"),
+            ("net", "净变化"),
+            ("start", "开始时间"),
+            ("description", "描述"),
+        ):
+            self.task_tree.heading(text_col, text=text, anchor="w")
+        # 所有列固定宽度：总和略超最小窗口，滚动条才按内容/窗口自适应。
+        for col, width in TASK_COLUMN_WIDTHS.items():
+            self.task_tree.column(col, width=width, stretch=False, anchor="w")
+        self.task_tree.column("description", width=DESC_MIN_WIDTH, stretch=False, anchor="w")
+        # 任务列表统一黑字，不因净变化增减上色（tag 控制行文字颜色）。
+        self.task_tree.tag_configure("normal", foreground=TASK_TEXT_COLOR)
+        vscroll = ttk.Scrollbar(frame, orient="vertical", command=self.task_tree.yview)
+        self.task_tree.configure(yscrollcommand=vscroll.set)
         self.task_tree.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
+        vscroll.grid(row=0, column=1, sticky="ns")
+        # 横向滚动条：下方单行；是否显示由内容宽度与可视宽度决定。
+        self.task_hscroll = ttk.Scrollbar(frame, orient="horizontal", command=self.task_tree.xview)
+        self.task_tree.configure(xscrollcommand=self._on_task_xscroll)
+        self.task_hscroll.grid(row=1, column=0, sticky="ew")
+        self._hscroll_shown = True
+        # 窗口/列宽变化时重新评估横向滚动条显示状态。
+        frame.bind("<Configure>", lambda _e: self._refresh_task_hscroll(), add="+")
         self.task_tree.bind("<<TreeviewSelect>>", self._on_task_row_selected)
         self.task_tree.bind("<Double-Button-1>", self._on_home_cell_double)
 
@@ -1156,8 +1267,8 @@ class DesktopApp:
         self.capture_column = ttk.Frame(body, width=CAPTURE_COLUMN_WIDTH)
         self.capture_column.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         self.capture_column.columnconfigure(0, weight=1)
-        self.capture_column.rowconfigure(1, weight=1)
-        self.capture_column.rowconfigure(2, weight=1)
+        # 前两行按内容高度排布；最后一行吸收剩余空间，用于垂直居中分析按钮。
+        self.capture_column.rowconfigure(3, weight=1)
         self._build_capture_column(self.capture_column)
 
         self.board_area = ttk.Frame(body)
@@ -1166,9 +1277,8 @@ class DesktopApp:
         self.board_area.rowconfigure(0, weight=1)
         self._build_table()
         self._build_bottom()
-
-        # 底部：分析按钮——整页共享一份。
-        self._build_detail_foot()
+        self._build_add_panel(self.board_area, 2)
+        self._build_empty_placeholder(self.board_area)
 
     # ---------- 左侧截图区（始终显示；两轮上下排列，共享一份快捷键说明） ----------
     def _build_capture_column(self, parent: Any) -> None:
@@ -1183,19 +1293,20 @@ class DesktopApp:
             text="Ctrl + Alt + S 截图一次\nCtrl + Alt + Enter 结束截图",
             foreground=COLOR_MUTED,
             justify="left",
-        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
 
         self._build_capture_zone(parent, task.PHASE_BEFORE, "采集前截图", 1)
         self._build_capture_zone(parent, task.PHASE_AFTER, "采集后截图", 2)
+        self._build_capture_foot(parent, 3)
 
     def _build_capture_zone(self, parent: Any, phase: str, title: str, row: int) -> None:
         """构建单个截图区：开始截图/选择文件按钮 + 计数 + 缩略图预览。"""
         tk = self.tk
         ttk = self.ttk
-        zone = ttk.LabelFrame(parent, text=title, padding=8)
-        zone.grid(row=row, column=0, sticky="nsew", pady=(0, 6))
+        zone = ttk.LabelFrame(parent, text=title, padding=(8, 6))
+        # 只横向伸展、不随窗口拉高：避免缩略图下方出现大片空白。
+        zone.grid(row=row, column=0, sticky="ew", pady=(0, 4 if row == 1 else 0))
         zone.columnconfigure(0, weight=1)
-        zone.rowconfigure(2, weight=1)
 
         btns = ttk.Frame(zone)
         btns.grid(row=0, column=0, sticky="ew")
@@ -1208,22 +1319,32 @@ class DesktopApp:
 
         count_var = tk.StringVar(value="已提交 0 张")
         setattr(self, f"_{phase}_count_var", count_var)
-        ttk.Label(zone, textvariable=count_var).grid(row=1, column=0, sticky="w", pady=(4, 2))
+        ttk.Label(zone, textvariable=count_var).grid(row=1, column=0, sticky="w", pady=(2, 2))
 
         # 缩略图容器：每张图一个带「×」删除按钮的小卡片，一行 2 张（× 在正下方）。
         thumbs = ttk.Frame(zone)
-        thumbs.grid(row=2, column=0, sticky="nsew")
+        thumbs.grid(row=2, column=0, sticky="ew")
         thumbs.columnconfigure(0, weight=1)
         setattr(self, f"_{phase}_thumbs", thumbs)
         setattr(self, f"_{phase}_thumb_refs", [])
 
-    def _build_detail_foot(self) -> None:
-        """页面底部：分析按钮（未出报告时可用）——整页共享一份。"""
+    def _build_capture_foot(self, parent: Any, row: int) -> None:
+        """截图区底部：分析按钮，居中显示在采集后缩略图下方。"""
         ttk = self.ttk
-        foot = ttk.Frame(self.page_detail, padding=(12, 8, 12, 12))
-        foot.grid(row=2, column=0, sticky="ew")
+        foot = ttk.Frame(parent)
+        foot.grid(row=row, column=0, sticky="nsew")
         self.analyze_btn = ttk.Button(foot, text="开始分析", command=self._start_analysis)
-        self.analyze_btn.grid(row=0, column=0, padx=(0, 8))
+
+        # 目标位置 = 紧贴采集后区域时的旧位置 与 区域正中央 的中点。
+        # 旧位置中心约为「区域顶部 + 按钮高度的一半 + 6px 间距」。
+        def reposition() -> None:
+            height = foot.winfo_height()
+            btn_height = self.analyze_btn.winfo_height() or self.analyze_btn.winfo_reqheight()
+            y = max(0, height / 4 + 9.75 - btn_height / 2)
+            self.analyze_btn.place(relx=0.5, y=y, anchor="n")
+
+        foot.bind("<Configure>", lambda _event: reposition(), add="+")
+        foot.after_idle(reposition)
 
     def _refresh_collect_area(self) -> None:
         """刷新采集区：两轮缩略图/计数、分析按钮文案与可用性。"""
@@ -1381,7 +1502,7 @@ class DesktopApp:
         top = ttk.Frame(self.page_detail, padding=(12, 8, 12, 2))
         top.grid(row=0, column=0, sticky="ew")
 
-        back = ttk.Button(top, text="← 返回", command=self._show_home)
+        back = ttk.Button(top, text="返回", command=self._show_home)
         back.grid(row=0, column=0, sticky="w")
 
     def _build_table(self) -> None:
@@ -1389,6 +1510,7 @@ class DesktopApp:
         ttk = self.ttk
         frame = ttk.Frame(self.board_area, padding=(12, 6, 12, 0))
         frame.grid(row=0, column=0, sticky="nsew")
+        self.table_frame = frame
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
 
@@ -1434,9 +1556,10 @@ class DesktopApp:
         ttk = self.ttk
         bottom = ttk.Frame(self.board_area, padding=(12, 8, 12, 12))
         bottom.grid(row=1, column=0, sticky="ew")
+        self.bottom_frame = bottom
         bottom.columnconfigure(4, weight=1)
 
-        self.delete_btn = ttk.Button(bottom, text="删除误识别", command=self._delete_material, state="disabled")
+        self.delete_btn = ttk.Button(bottom, text="删除", command=self._delete_material, state="disabled")
         self.delete_btn.grid(row=0, column=0, padx=(0, 4))
         self.add_btn = ttk.Button(bottom, text="补录材料", command=self._add_material)
         self.add_btn.grid(row=0, column=1, padx=4)
@@ -1447,32 +1570,115 @@ class DesktopApp:
         self.confirm_all_btn = ttk.Button(bottom, text="确认全部", command=self._confirm_all)
         self.confirm_all_btn.grid(row=0, column=3, padx=4)
 
+    def _build_add_panel(self, parent: Any, row: int) -> None:
+        """补录材料的折叠栏：默认隐藏，展开后点击候选材料直接加入列表。"""
+        tk = self.tk
+        ttk = self.ttk
+        panel = ttk.LabelFrame(parent, text="补录材料", padding=6)
+        panel.grid(row=row, column=0, sticky="ew", pady=(6, 0))
+        panel.grid_remove()
+
+        self.add_hint_var = tk.StringVar(value="点击材料直接加入列表，数量待填")
+        ttk.Label(panel, textvariable=self.add_hint_var, foreground=COLOR_MUTED).grid(
+            row=0, column=0, sticky="w", pady=(0, 4)
+        )
+        self.add_tree = ttk.Treeview(panel, columns=("name",), show="headings", height=8)
+        self.add_tree.heading("name", text="未列出的材料", anchor="w")
+        self.add_tree.column("name", width=180, anchor="w", stretch=True)
+        add_scroll = ttk.Scrollbar(panel, orient="vertical", command=self.add_tree.yview)
+        self.add_tree.configure(yscrollcommand=add_scroll.set)
+        self.add_tree.grid(row=1, column=0, sticky="nsew")
+        add_scroll.grid(row=1, column=1, sticky="ns")
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
+        self.add_tree.bind("<<TreeviewSelect>>", self._add_from_panel)
+        self.add_panel = panel
+        self._add_panel_shown = False
+        self._suppress_add_select = False
+
+    def _build_empty_placeholder(self, parent: Any) -> None:
+        """无截图/无结果时的独立提示：居中显示并自动换行，不占用材料名列。"""
+        ttk = self.ttk
+        placeholder = ttk.Frame(parent)
+        placeholder.grid(row=0, column=0, sticky="nsew")
+        self.empty_var = self.tk.StringVar(value="")
+        label = ttk.Label(
+            placeholder,
+            textvariable=self.empty_var,
+            justify="center",
+            foreground=COLOR_MUTED,
+        )
+        label.place(relx=0.5, rely=0.5, anchor="center")
+        placeholder.bind(
+            "<Configure>",
+            lambda event: label.configure(wraplength=max(160, event.width - 48)),
+            add="+",
+        )
+        self.empty_placeholder = placeholder
+        self.empty_label = label
+        placeholder.grid_remove()
+
+    def _refresh_empty_placeholder_layout(self) -> None:
+        """页面抬起后再配置一次网格，确保首次进入详情页占位区获得真实尺寸。"""
+        if hasattr(self, "empty_placeholder") and self.empty_placeholder.winfo_manager() == "grid":
+            self.empty_placeholder.grid_configure(row=0, column=0, sticky="nsew")
+
     # ---------- 主页任务列表 ----------
+    def _on_task_xscroll(self, first: str, last: str) -> None:
+        """Treeview 横向滚动回调：转发给滚动条，并按可见比例更新显示状态。"""
+        self.task_hscroll.set(first, last)
+        visible = float(last) - float(first)
+        self._set_task_hscroll(visible < 0.999)
+
+    def _set_task_hscroll(self, show: bool) -> None:
+        """按需 grid/grid_remove 横向滚动条，避免反复布局抖动。"""
+        if show == getattr(self, "_hscroll_shown", None):
+            return
+        if show:
+            self.task_hscroll.grid(row=1, column=0, sticky="ew")
+        else:
+            self.task_hscroll.grid_remove()
+        self._hscroll_shown = show
+
+    def _refresh_task_hscroll(self) -> None:
+        """窗口大小变化后：表格总宽 > 可视宽度才显示横向滚动条。"""
+        try:
+            viewport = self.task_tree.winfo_width()
+        except Exception:
+            viewport = 0
+        if viewport <= 1:  # 未绘制，交给后续 Configure 事件
+            return
+        total = sum(TASK_COLUMN_WIDTHS.values())
+        total += int(self.task_tree.column("description", "width") or DESC_MIN_WIDTH)
+        self._set_task_hscroll(needs_horizontal_scrollbar(total, viewport))
+
     def _refresh_task_list(self) -> None:
-        """重建任务面板表格；iid 即 task_id，双击可改名/改备注。"""
+        """重建任务面板表格；iid 即 task_id，仅描述列可双击改备注。"""
+        if not hasattr(self, "task_tree"):
+            return
         rows = build_task_rows()
         self._task_rows = {row["task_id"]: row for row in rows}
         for iid in self.task_tree.get_children():
             self.task_tree.delete(iid)
+        desc_width = description_column_width([str(row["description"]) for row in rows])
+        self.task_tree.column("description", width=desc_width, stretch=False)
         for row in rows:
             net = "\u200b" + format_net_delta(row["net_delta"])
-            tag = "increase" if (row["net_delta"] or 0) > 0 else (
-                "decrease" if (row["net_delta"] or 0) < 0 else ""
-            )
             self.task_tree.insert(
                 "",
                 "end",
                 iid=row["task_id"],
-                text=row["name"],
                 values=(
+                    row["name"],
                     row["status_label"],
                     net,
                     row["started_at"],
                     row["description"],
                 ),
-                tags=(tag,) if tag else (),
+                tags=("normal",),
             )
         self._update_home_buttons()
+        self._refresh_task_hscroll()
 
     def _selected_task_id(self) -> str | None:
         selected = self.task_tree.selection()
@@ -1497,23 +1703,21 @@ class DesktopApp:
         if row:
             self._show_detail(row["task_id"])
 
-    # ---------- 主页单元格双击：改名/改备注 ----------
+    # ---------- 主页单元格双击：改备注（任务名为原始 task_id，不可编辑） ----------
     def _on_home_cell_double(self, event: Any) -> None:
         if self.task_tree.identify_region(event.x, event.y) != "cell":
             return
         column = self.task_tree.identify_column(event.x)
-        field = {"#0": "name", "#4": "description"}.get(column)
-        if field is None:
+        if column != "#5":  # 仅描述列可编辑；任务名是原始 task_id，不可编辑。
             return
         iid = self.task_tree.identify_row(event.y)
         row = getattr(self, "_task_rows", {}).get(iid)
         if row is None:
             return
-        current = row[field]
-        self._open_home_editor(iid, column, field, current)
+        self._open_home_editor(iid, column, row["description"])
 
-    def _open_home_editor(self, iid: str, column: str, field: str, current: str) -> None:
-        """在任务列表单元格上叠 Entry，回车/失焦提交，Esc 取消。"""
+    def _open_home_editor(self, iid: str, column: str, current: str) -> None:
+        """在描述单元格上叠 Entry，回车/失焦提交，Esc 取消。"""
         ttk = self.ttk
         bbox = self.task_tree.bbox(iid, column)
         if not bbox:
@@ -1530,14 +1734,11 @@ class DesktopApp:
             if done["flag"]:
                 return
             done["flag"] = True
-            value = editor.get().strip()
+            value = editor.get().strip()[:DESC_MAX_CHARS]
             editor.destroy()
             if cancel:
                 return
-            if field == "name":
-                task_labels.set_label(iid, value)
-            else:
-                task_meta.set_note(iid, value)
+            task_meta.set_note(iid, value)
             self._refresh_task_list()
 
         editor.bind("<Return>", lambda _event: finish(cancel=False))
@@ -1562,14 +1763,27 @@ class DesktopApp:
 
     def _show_empty(self, message: str) -> None:
         self.board = None
+        if hasattr(self, "add_panel"):
+            self._hide_add_panel()
         self.category_var.set("")
         for iid in self.tree.get_children():
             self.tree.delete(iid)
-        self.tree.insert("", "end", text=message)
+        if hasattr(self, "empty_placeholder"):
+            self.empty_var.set(message)
+            self.table_frame.grid_remove()
+            self.bottom_frame.grid_remove()
+            # 显式重新配置网格：仅 grid() 恢复时，首次进入详情页可能不触发布局，
+            # 占位区会保持 1x1，导致文字看起来没显示。
+            self.empty_placeholder.grid_configure(row=0, column=0, sticky="nsew")
+            self.empty_placeholder.tkraise()
         self.delete_btn.configure(state="disabled")
 
     def _render_board(self) -> None:
         assert self.board is not None
+        if hasattr(self, "empty_placeholder"):
+            self.empty_placeholder.grid_remove()
+            self.table_frame.grid_configure(row=0, column=0, sticky="nsew")
+            self.bottom_frame.grid_configure(row=1, column=0, sticky="ew")
         rows = self.board["rows"]
         self.category_var.set(format_category_summary(category_net_totals(rows)))
         for iid in self.tree.get_children():
@@ -1605,7 +1819,7 @@ class DesktopApp:
 
     @staticmethod
     def _qty_text(value: Any) -> str:
-        # 展示用千分位点号；双击编辑取的是 row 里的纯整数，不受影响。
+        # 展示用千分位逗号；双击编辑取的是 row 里的纯整数，不受影响。
         return "—" if value is None else format_count(_int(value))
 
     def _icon_image(self, path: str) -> Any:
@@ -1727,64 +1941,82 @@ class DesktopApp:
         desired = self._desired()
         if row is None or desired is None:
             return
-        from tkinter import messagebox
-
         material_id = row["material_id"]
-        if not messagebox.askyesno("删除误识别", f"确认从 BEFORE 和 AFTER 中删除「{row['display']}」？"):
-            return
         before, after = desired
+        analysis_dir = paths_for_task(self.current_task)["analysis_dir"]
+        manual_ids = manual_rows.load_manual_rows(analysis_dir)
+        if material_id in manual_ids:
+            manual_ids.remove(material_id)
+            manual_rows.save_manual_rows(self.current_task, analysis_dir, manual_ids)
         before.pop(material_id, None)
         after.pop(material_id, None)
         self._save_now(before, after)
 
     def _add_material(self) -> None:
+        """点「补录材料」展开/收起候选列表，不再弹出模态窗口。"""
+        if getattr(self, "_add_panel_shown", False):
+            self._hide_add_panel()
+            return
+        if self.board is None:
+            return
+        existing_ids = {row["material_id"] for row in self.board["rows"]}
+        candidates = candidate_material_ids(self._known_material_ids(), existing_ids)
+        names = display_names.load()
+        self._suppress_add_select = True
+        try:
+            for iid in self.add_tree.get_children():
+                self.add_tree.delete(iid)
+            for material_id in candidates:
+                self.add_tree.insert(
+                    "", "end", iid=material_id, values=(display_names.display_name(material_id, names),)
+                )
+        finally:
+            self._suppress_add_select = False
+        self.add_hint_var.set(
+            "点击材料直接加入列表，数量待填" if candidates else "没有可补录的材料"
+        )
+        self.add_panel.grid()
+        self._add_panel_shown = True
+        self.add_btn.configure(text="收起")
+
+    def _hide_add_panel(self) -> None:
+        self.add_panel.grid_remove()
+        self._add_panel_shown = False
+        self.add_btn.configure(text="补录材料")
+
+    def _add_from_panel(self, _event: Any = None) -> None:
+        """点击候选项：加入列表并选中/滚动到该材料，不覆盖快照里已有的数量。"""
+        if getattr(self, "_suppress_add_select", False):
+            return
+        selected = self.add_tree.selection()
+        if not selected or not self.current_task:
+            return
+        material_id = selected[0]
         desired = self._desired()
         if desired is None:
             return
         before, after = desired
-        material_ids = sorted(self._known_material_ids(), key=inventory_order.sort_key)
-        if not material_ids:
-            return
-        tk = self.tk
-        ttk = self.ttk
-        dialog = tk.Toplevel(self.root)
-        dialog.title("补录漏识别材料")
-        dialog.resizable(False, False)
-        dialog.transient(self.root)
-        dialog.grab_set()
+        analysis_dir = paths_for_task(self.current_task)["analysis_dir"]
+        manual_ids = manual_rows.load_manual_rows(analysis_dir) | {material_id}
+        self._hide_add_panel()
 
-        ttk.Label(dialog, text="材料", padding=(12, 12, 4, 0)).grid(row=0, column=0, sticky="w")
-        material_var = tk.StringVar(value=material_ids[0])
-        combo = ttk.Combobox(dialog, textvariable=material_var, values=material_ids, state="readonly", width=24)
-        combo.grid(row=0, column=1, padx=(4, 12), pady=(12, 0))
-
-        phase_var = tk.StringVar(value="after")
-        ttk.Label(dialog, text="阶段", padding=(12, 8, 4, 0)).grid(row=1, column=0, sticky="w")
-        ttk.Radiobutton(dialog, text="BEFORE", variable=phase_var, value="before").grid(row=1, column=1, sticky="w")
-        ttk.Radiobutton(dialog, text="AFTER", variable=phase_var, value="after").grid(row=1, column=1, sticky="e", padx=(0, 12))
-
-        ttk.Label(dialog, text="数量", padding=(12, 8, 4, 0)).grid(row=2, column=0, sticky="w")
-        qty_var = tk.StringVar(value="0")
-        ttk.Entry(dialog, textvariable=qty_var, width=12).grid(row=2, column=1, sticky="w", padx=(4, 12))
-        error_var = tk.StringVar(value="")
-        ttk.Label(dialog, textvariable=error_var, foreground=COLOR_DECREASE).grid(row=3, column=0, columnspan=2, sticky="w", padx=12)
-
-        def confirm() -> None:
-            qty = _int(qty_var.get(), -1)
-            if qty < 0:
-                error_var.set("数量必须是非负整数")
+        if material_id in before or material_id in after:
+            # 快照里已有但 comparison 未列出（常见为前后数量相同）：只补展示行。
+            if not manual_rows.save_manual_rows(self.current_task, analysis_dir, manual_ids):
                 return
-            material_id = material_var.get().strip()
-            target = before if phase_var.get() == "before" else after
-            target[material_id] = {"quantity": qty, "stack_count": 1}
-            saved = self._save_now(before, after)
-            if saved:
-                dialog.destroy()
+            self._refresh_board()
+        else:
+            # 0 只是待填占位并标记为待确认，不作为识别证据参与判断。
+            after[material_id] = {"quantity": 0, "stack_count": 1}
+            if not self._save_now(before, after):
+                return
+            manual_rows.save_manual_rows(self.current_task, analysis_dir, manual_ids)
 
-        btn_frame = ttk.Frame(dialog, padding=12)
-        btn_frame.grid(row=4, column=0, columnspan=2, sticky="e")
-        ttk.Button(btn_frame, text="取消", command=dialog.destroy).pack(side="right")
-        ttk.Button(btn_frame, text="确定", command=confirm).pack(side="right", padx=6)
+        if material_id in self.tree.get_children():
+            self.tree.selection_set(material_id)
+            self.tree.focus(material_id)
+            self.tree.see(material_id)
+            self._on_row_selected(None)
 
     def _known_material_ids(self) -> set[str]:
         ids: set[str] = set()

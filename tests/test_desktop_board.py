@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 import desktop
+from inventory import manual_rows
 from models.schema import SCHEMA_VERSION
 from modules import storage
 
@@ -196,7 +197,7 @@ def test_load_board_rows_follow_inventory_order(tmp_path) -> None:
     board = desktop.load_board(task_id, analysis_dir, names={"向阳花": "ZZZ 改名"})
     assert board is not None
     assert [row["material_id"] for row in board["rows"]] == [
-        "向阳花", "喵喵草", "伞伞菌", "骨片", "紫莲刚玉", "星霜花",
+        "向阳花", "喵喵草", "伞伞菌", "星霜花", "骨片", "紫莲刚玉",
     ]
 
 
@@ -241,15 +242,42 @@ def test_apply_inline_quantity_rejects_invalid() -> None:
 def test_format_count_groups_by_thousands() -> None:
     assert desktop.format_count(0) == "0"
     assert desktop.format_count(999) == "999"
-    assert desktop.format_count(1000) == "1.000"
-    assert desktop.format_count(1000000) == "1.000.000"
-    assert desktop.format_count(-52869) == "-52.869"
+    assert desktop.format_count(1000) == "1,000"
+    assert desktop.format_count(1000000) == "1,000,000"
+    assert desktop.format_count(-52869) == "-52,869"
 
 
 def test_format_delta_uses_grouped_count() -> None:
-    assert desktop.format_delta({"kind": "changed", "delta": 1000000}) == "+1.000.000"
-    assert desktop.format_delta({"kind": "changed", "delta": -220299}) == "-220.299"
+    assert desktop.format_delta({"kind": "changed", "delta": 1000000}) == "+1,000,000"
+    assert desktop.format_delta({"kind": "changed", "delta": -220299}) == "-220,299"
     assert desktop.format_delta({"kind": "unmatched", "delta": None}) == "—"
+
+
+def test_manual_row_surfaces_unchanged_material_without_changing_quantity(tmp_path) -> None:
+    analysis_dir = _make_analysis(str(tmp_path), "t-manual")
+    # 覆盖成一份前后数量相同、comparison 里没有条目的材料。
+    material = {"material_id": "海珊瑚", "quantity": 318, "stack_count": 1}
+    _write_envelope(
+        os.path.join(analysis_dir, "before_snapshot.json"),
+        {"task_id": "t-manual", "phase": "before", "materials": {"海珊瑚": material}},
+    )
+    _write_envelope(
+        os.path.join(analysis_dir, "after_snapshot.json"),
+        {"task_id": "t-manual", "phase": "after", "materials": {"海珊瑚": material}},
+    )
+    _write_envelope(
+        os.path.join(analysis_dir, "comparison.json"),
+        {"task_id": "t-manual", "net": [], "unmatched": []},
+    )
+    assert manual_rows.save_manual_rows("t1", analysis_dir, {"海珊瑚"})
+    assert manual_rows.load_manual_rows(analysis_dir) == {"海珊瑚"}
+
+    board = desktop.load_board("t1", analysis_dir)
+    assert board is not None
+    assert [row["material_id"] for row in board["rows"]] == ["海珊瑚"]
+    row = board["rows"][0]
+    assert (row["before"], row["after"], row["delta"]) == (318, 318, 0)
+    assert row["source"] == "user"
 
 
 def test_list_board_tasks_sorted_desc(tmp_path, monkeypatch) -> None:
