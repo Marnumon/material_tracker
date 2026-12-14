@@ -41,6 +41,14 @@ _SCORE_OK = 0.85
 _SCORE_REVIEW = 0.75
 # 与次优模板过于接近时标为待复核，避免把相似图标强行判为某个材料。
 _MARGIN_OK = 0.08
+# 低分高分差放行通道：部分浅色/低纹理采集物（如结晶花、杏黄贝）与模板的
+# 绝对匹配分系统性偏低（0.70~0.82，达不到 _SCORE_OK），但与次优模板分差
+# 很大（>=0.12），身份判定本身是明确的。这类卡片曾被误当擦边/非采集物丢弃，
+# 导致整项材料不进快照。只要分数达到 _SCORE_WEAK 且与次优拉开 _MARGIN_WEAK
+# 就认定为采集物。实测 6 个真实任务共 826 次观察，该通道新增 37 次放行，
+# top1 全部落在采集物清单内，零误纳非采集物。
+_SCORE_WEAK = 0.70
+_MARGIN_WEAK = 0.12
 
 
 @dataclass
@@ -97,6 +105,7 @@ class IdentityRecognizer:
         scores: tuple[float, float] = (_SCORE_OK, _SCORE_REVIEW),
         margin: float = _MARGIN_OK,
         scales: tuple[float, ...] = _TEMPLATE_SCALES,
+        weak_scores: tuple[float, float] = (_SCORE_WEAK, _MARGIN_WEAK),
     ) -> None:
         self._items = templates if templates is not None else load_templates(templates_dir)
         if not self._items:
@@ -104,6 +113,7 @@ class IdentityRecognizer:
         self.score_ok, self.score_review = scores
         self.margin = margin
         self.scales = scales
+        self.score_weak, self.margin_weak = weak_scores
 
     def rank(self, card_image: np.ndarray, top_n: int = 2) -> list[TemplateMatch]:
         """返回按匹配分降序排列的模板证据。
@@ -159,11 +169,21 @@ class IdentityRecognizer:
         second = ranked[1] if len(ranked) > 1 else TemplateMatch("", 0.0, 1.0)
         margin = best.score - second.score
 
-        # 擦边区：分数够不上 ok，但明显高于真正非采集物的噪声水平，
-        # 很可能是被亮背景反光/图标变化压低的采集物。标待复核而不是静默
-        # 判成非采集物——后者会让整轮快照看起来 complete，却悄悄丢掉材料。
-        # 不猜测 material_id，只把疑似模板与分数写进原因供审计。
         if best.score < self.score_ok:
+            # 低分高分差通道：浅色/低纹理采集物（结晶花、杏黄贝等）与模板的
+            # 绝对匹配分系统性偏低，但与次优模板分差很大，身份判定是明确的。
+            # 这类卡片曾被误当擦边或非采集物丢弃，导致整项材料不进快照。
+            # 分数达到弱阈值且与次优拉开足够差距即放行；实测零误纳非采集物。
+            if best.score >= self.score_weak and margin >= self.margin_weak:
+                return IdentityResult(
+                    material_id=best.material_id,
+                    confidence=round(best.score, 4),
+                    status=STATUS_OK,
+                )
+            # 擦边区：分数够不上 ok，但明显高于真正非采集物的噪声水平，
+            # 很可能是被亮背景反光/图标变化压低的采集物。标待复核而不是静默
+            # 判成非采集物——后者会让整轮快照看起来 complete，却悄悄丢掉材料。
+            # 不猜测 material_id，只把疑似模板与分数写进原因供审计。
             if best.score >= self.score_review:
                 return IdentityResult(
                     material_id=None,

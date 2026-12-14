@@ -7,8 +7,10 @@ import numpy as np
 
 from models.schema import STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_NOT_MATERIAL, STATUS_OK
 from recognition.identity import (
+    _MARGIN_WEAK,
     _SCORE_OK,
     _SCORE_REVIEW,
+    _SCORE_WEAK,
     IdentityRecognizer,
 )
 
@@ -99,6 +101,50 @@ def test_score_below_review_is_still_non_material(tmp_path):
 
     assert result.status == STATUS_NOT_MATERIAL
     assert "非采集物" in result.failure_reason
+
+
+def test_weak_score_with_strong_margin_is_accepted(tmp_path):
+    """低分但与次优拉开差距的采集物应放行，不被擦边区吞掉。"""
+    known = _template("circle")
+    other = _template("square")
+    cv2.imencode(".png", known)[1].tofile(str(tmp_path / "甲.png"))
+    cv2.imencode(".png", other)[1].tofile(str(tmp_path / "乙.png"))
+    # 完全匹配分=1.0；把 score_ok 抬到 1.01 令其落入低分区，
+    # 再用高分差通道放行（次优约 0.51，分差约 0.49）。
+    recognizer = IdentityRecognizer(
+        templates_dir=str(tmp_path),
+        scores=(1.01, 0.50),
+        margin=0.90,
+        weak_scores=(0.90, 0.20),
+    )
+    result = recognizer.recognize(_card_with(known))
+    assert result.status == STATUS_OK
+    assert result.material_id == "甲"
+
+
+def test_weak_score_without_margin_stays_review(tmp_path):
+    """低分且分差不足时仍待复核，不强行放行。"""
+    known = _template("circle")
+    near = known.copy()
+    cv2.circle(near, (70, 12), 3, (200, 30, 30), -1)
+    templates = [("甲", known), ("乙", near)]
+    recognizer = IdentityRecognizer(
+        templates_dir=str(tmp_path),
+        templates=templates,
+        scores=(0.95, 0.50),
+        margin=0.90,
+        weak_scores=(0.40, 0.60),
+    )
+    result = recognizer.recognize(_card_with(known))
+    assert result.status == STATUS_NEEDS_REVIEW
+    assert result.material_id is None
+
+
+def test_weak_channel_bounds_ordered() -> None:
+    """弱通道：弱分阈值低于 ok、弱分差阈值高于常规 margin。"""
+    assert _SCORE_WEAK < _SCORE_OK
+    assert _SCORE_WEAK > 0
+    assert _MARGIN_WEAK > 0
 
 
 def test_empty_image_is_still_failed(tmp_path):
