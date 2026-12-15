@@ -67,6 +67,15 @@ _GRID_TOL_RATIO = 0.065       # 块中心距网格线多少算「对齐」，按
 # 同一帧内材料卡尺寸一致；被 UI 箭头/悬浮物遮挡时检测框会明显变小。
 # 用同帧完整卡的中位数尺寸作基准，低于该比例视为残缺观察。
 _TRUNCATED_SIZE_RATIO = 0.88
+# 数量条行判定：行内深色像素（灰度 < 70）的占比。
+# - 上限：纯背景铺满整行（≈1.0）不算数量条行。
+# - 下限：数量条底色行接近 1.0，但数字横笔占满大半栏宽的行会低到约 0.20
+#   （实测最小 0.20~0.22）。旧下限 0.40 会把数字底部横笔所在行误判为
+#   "已离开数量条"而提前截断 bbox，切掉数字下半截，导致字形结构性错读
+#   （真实样本 x28016 被读成 x78034）。放宽到 0.18 以覆盖完整数量条。
+_BAR_DARK_MAX = 70
+_BAR_ROW_MIN_RATIO = 0.18
+_BAR_ROW_MAX_RATIO = 0.98
 
 
 @dataclass
@@ -394,10 +403,11 @@ def _extend_to_quantity_band(
         row = gray[y, x1:x2]
         if row.size == 0:
             continue
-        dark_ratio = float((row < 70).mean())
-        # 数量条是黑底白字：深色占比高但被白色文字打断（<0.98）。
-        # 纯背景铺满整行（≈1.0），据此排除背景被误当成数量条。
-        if 0.40 <= dark_ratio < 0.98:
+        dark_ratio = float((row < _BAR_DARK_MAX).mean())
+        # 数量条是黑底白字：深色占比高但被白色文字打断（<0.98）；数字横笔
+        # 所在行占比可降到约 0.20。纯背景铺满整行（≈1.0）或已离开数量条
+        # 的亮行（≈0.0）都不满足，据此排除背景被误当成数量条。
+        if _BAR_ROW_MIN_RATIO <= dark_ratio < _BAR_ROW_MAX_RATIO:
             last_dark = y + 1
     if last_dark < near_bottom_start:
         return bbox
@@ -450,6 +460,46 @@ def flag_truncated_cards(candidates: list[CardCandidate]) -> list[CardCandidate]
             )
         else:
             result.append(card)
+    return result
+
+
+def _normalize_card_columns(
+    raw: list[tuple[int, int, tuple[int, int, int, int], float, float, bool]],
+) -> list[tuple[int, int, tuple[int, int, int, int], float, float, bool]]:
+    """用同帧整列共识纠正单格左右边界细化偏差。
+
+    同一帧同一列的卡片左右边界必然一致，且全帧卡片等宽。但 `_refine_bbox`
+    逐格独立挑最外侧强边缘：图标强边缘会抢占真实边界，使个别格子的裁剪框
+    明显缩窄（真实帧宽度 114~159，正常 171），裁掉图标或数量数字的一部分，
+    造成身份匹配分骤降甚至被判非采集物、数量末位被切而读错。
+    这里按整列中位数回填左右边界，只修正位置估计，不改任何识别阈值；
+    宽度基准取同帧卡片自身宽度分布，不含固定坐标或固定像素尺寸。
+    """
+    widths = sorted(c[2][2] - c[2][0] for c in raw)
+    if not widths:
+        return raw
+    # 宽度基准取偏宽一侧的中位数：误缩进的窄框只会落在少数格子上，不拉低基准。
+    pivot = widths[int(len(widths) * 0.6)]
+    wide = [width for width in widths if width >= pivot]
+    card_width = int(round(float(np.median(wide))))
+    if card_width < 8:
+        return raw
+    samples: dict[int, list[float]] = {}
+    for _, col, bbox, _, _, _ in raw:
+        values = samples.setdefault(col, [])
+        values.append(float(bbox[0]))
+        # 右边界减去基准宽度，同样是对左边界的一次独立估计。
+        values.append(float(bbox[2] - card_width))
+    left_by_col = {
+        col: int(round(float(np.median(values)))) for col, values in samples.items()
+    }
+    result = []
+    for row, col, bbox, confidence, texture, complete in raw:
+        left = left_by_col[col]
+        right = left + card_width
+        result.append(
+            (row, col, (left, bbox[1], right, bbox[3]), confidence, texture, complete)
+        )
     return result
 
 
@@ -507,6 +557,7 @@ def detect_cards(
     if not raw:
         return []
 
+    raw = _normalize_card_columns(raw)
     median_texture = float(np.median([r[4] for r in raw])) + 1e-6
     candidates: list[CardCandidate] = []
     for row, col, bbox, confidence, texture, complete in raw:

@@ -388,3 +388,52 @@ def test_truncated_card_is_flagged_by_same_frame_baseline() -> None:
     assert [c for c in flagged if c.truncated] == [flagged[-1]]
     assert "残缺" in flagged[-1].failure_reason
     assert all(not c.truncated for c in flagged[:-1])
+
+
+def test_quantity_extension_covers_rows_where_digit_stroke_lowers_dark_ratio() -> None:
+    """数字横笔占满大半栏宽的行，深色占比降到约 0.2 也应继续纳入数量条。
+
+    旧阈值 0.40 会在第一个横笔行提前停止扩展，切掉数字下半截导致结构性错读。
+    """
+    from recognition.card_detector import _extend_to_quantity_band
+
+    gray = np.full((60, 100), 200, dtype=np.uint8)
+    gray[30:50, :] = 35  # 黑底数量条
+    # 数字横笔：覆盖 78% 栏宽，深色占比约 0.22。
+    gray[32:50, 11:89] = 238
+
+    bbox = _extend_to_quantity_band(gray, (0, 0, 100, 30), cell_bottom=60)
+
+    assert bbox[3] >= 50, bbox
+
+
+def test_quantity_extension_ignores_pure_background_rows() -> None:
+    """整行都是深色背景（占比≈1.0）不算数量条，避免把背景当成卡片扩展。"""
+    from recognition.card_detector import _extend_to_quantity_band
+
+    gray = np.full((60, 100), 200, dtype=np.uint8)
+    gray[30:60, :] = 25  # 纯背景深色
+
+    bbox = _extend_to_quantity_band(gray, (0, 0, 100, 30), cell_bottom=60)
+
+    assert bbox == (0, 0, 100, 30)
+
+
+def test_normalize_card_columns_restores_narrow_cell_from_column_consensus() -> None:
+    """单格左右边界被内部强边缘抢占缩窄时，用同列中位数回填到一致宽度。"""
+    from recognition.card_detector import _normalize_card_columns
+
+    raw = []
+    for row, y in enumerate((0, 160)):
+        for col, x in enumerate((100, 300, 500)):
+            bbox = (x, y, x + 150, y + 150)
+            if (row, col) == (1, 1):
+                bbox = (330, y, 450, y + 150)  # 该格被内部图标抢占，宽度缩到 120
+            raw.append((row, col, bbox, 0.9, 1.0, True))
+
+    normalized = _normalize_card_columns(raw)
+
+    for row, col, bbox, _, _, _ in normalized:
+        assert bbox[2] - bbox[0] == 150, (row, col, bbox)
+        assert bbox[0] == (100, 300, 500)[col], (row, col, bbox)
+

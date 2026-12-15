@@ -50,6 +50,10 @@ _GLYPH_OK = 0.30
 _GLYPH_REVIEW = 0.20
 # 任一数字字形低于该分数时，可能是边缘残片，整条数量标为待复核。
 _GLYPH_WEAK = 0.35
+# 同带字形高度一致性：真实字形高度接近（数字约 26px，x 约 18px = 0.69 倍），
+# 卡片圆角露出的亮背景等碎块明显更矮（实测 7x14 = 0.54 倍），按本带字形高度
+# 中位数的比例下限滤掉，避免被当成多出来的数字（如 x1572 读成 x15722）。
+_MIN_RELATIVE_HEIGHT = 0.60
 # 鼠标指针是纯白高亮块（255），真实数字字形最高约 238。
 # 用高亮阈值 + 连通域面积识别数量条上的指针遮挡，避免把灰色数字误判成遮挡。
 _CURSOR_BRIGHT = 245
@@ -57,7 +61,7 @@ _CURSOR_MIN_AREA_RATIO = 0.01
 # 常见 Windows 字体路径；按优先级选择第一个存在的。
 _FONT_CANDIDATES = (
     "C:/Windows/Fonts/verdana.ttf",
-    "C:/Windows/Fonts/verdana_bd.ttf",
+    "C:/Windows/Fonts/verdanab.ttf",
 )
 
 
@@ -109,6 +113,39 @@ def _quantity_band(card_image: np.ndarray) -> np.ndarray:
     return card_image[top:, :]
 
 
+def _gray_of(image: np.ndarray) -> np.ndarray:
+    """BGR/灰度输入统一转灰度。"""
+    return image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+
+
+def _cursor_bright_boxes(gray: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """数量条内的纯白高亮块包围框 (x, y, w, h)。
+
+    鼠标指针是纯白（>245），真实数字字形最高约 238。
+    卡片底部圆角会露出场景亮背景（雪地/天空/强光），在裁剪框的左右边与
+    底边相交处形成贴着两条边的亮块；它不是指针，需排除，否则会把正常
+    读数对应的卡片误判成被遮挡。
+    """
+    bright = (gray > _CURSOR_BRIGHT).astype(np.uint8)
+    if not bright.any():
+        return []
+    height, width = gray.shape[:2]
+    count, _, stats, _ = cv2.connectedComponentsWithStats(bright, 8)
+    min_area = gray.size * _CURSOR_MIN_AREA_RATIO
+    boxes: list[tuple[int, int, int, int]] = []
+    for index in range(1, count):
+        x, y, bw, bh, area = (int(v) for v in stats[index])
+        if area < min_area:
+            continue
+        touches_side = x <= 0 or x + bw >= width
+        touches_bottom = y + bh >= height
+        if touches_side and touches_bottom:
+            # 卡片圆角外的亮背景，不是指针。
+            continue
+        boxes.append((x, y, bw, bh))
+    return boxes
+
+
 def cursor_occludes_quantity_band(card_image: np.ndarray) -> bool:
     """判断数量条是否被鼠标指针遮挡。
 
@@ -119,20 +156,29 @@ def cursor_occludes_quantity_band(card_image: np.ndarray) -> bool:
     band = _quantity_band(card_image)
     if band.size == 0:
         return False
-    gray = band if band.ndim == 2 else cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
-    bright = (gray > _CURSOR_BRIGHT).astype(np.uint8)
-    if not bright.any():
+    return bool(_cursor_bright_boxes(_gray_of(band)))
+
+
+def _cursor_hides_glyphs(
+    gray_band: np.ndarray, glyphs: list[tuple[int, int, int, int, np.ndarray]]
+) -> bool:
+    """指针高亮块是否落进字形覆盖区域（可能遮住/粘连数字）。"""
+    boxes = _cursor_bright_boxes(gray_band)
+    if not boxes or not glyphs:
         return False
-    count, _, stats, _ = cv2.connectedComponentsWithStats(bright, 8)
-    min_area = gray.size * _CURSOR_MIN_AREA_RATIO
-    return any(
-        stats[index, cv2.CC_STAT_AREA] >= min_area for index in range(1, count)
-    )
+    left = min(glyph[0] for glyph in glyphs)
+    right = max(glyph[0] + glyph[2] for glyph in glyphs)
+    top = min(glyph[1] for glyph in glyphs)
+    bottom = max(glyph[1] + glyph[3] for glyph in glyphs)
+    for x, y, width, height in boxes:
+        if x <= right and x + width >= left and y <= bottom and y + height >= top:
+            return True
+    return False
 
 
 def _segment_glyphs(band: np.ndarray) -> list[tuple[int, int, int, int, np.ndarray]]:
     """在数量条中分割白色字符，返回按 x 排序的 (x, y, w, h, 二值图)。"""
-    gray = band if band.ndim == 2 else cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+    gray = _gray_of(band)
     if gray.size == 0:
         return []
     background = float(np.percentile(gray, _BACKGROUND_PERCENTILE))
@@ -144,11 +190,18 @@ def _segment_glyphs(band: np.ndarray) -> list[tuple[int, int, int, int, np.ndarr
     min_height = max(6.0, gray.shape[0] * _MIN_HEIGHT_RATIO)
     lower_start = gray.shape[0] * _LOWER_REGION_RATIO
     glyphs: list[tuple[int, int, int, int, np.ndarray]] = []
+    band_height, band_width = binary.shape[:2]
     for index in range(1, count):
         x, y, width, height, area = (int(v) for v in stats[index])
         aspect = width / max(height, 1)
+        # 卡片底部圆角会露出场景亮背景，形成同时贴着数量条侧边与底边的
+        # 亮块（如左上角/右下角被裁进数量条的背景块），它不是字。
+        corner_reveal = (
+            (x <= 0 or x + width >= band_width) and y + height >= band_height
+        )
         if (
-            area >= min_area
+            not corner_reveal
+            and area >= min_area
             and height >= min_height
             and aspect >= _MIN_GLYPH_ASPECT
             and y >= lower_start
@@ -156,6 +209,11 @@ def _segment_glyphs(band: np.ndarray) -> list[tuple[int, int, int, int, np.ndarr
             and y + height <= binary.shape[0]
         ):
             glyphs.append((x, y, width, height, binary[y : y + height, x : x + width]))
+    if glyphs:
+        # 按本带字形高度中位数做相对过滤：圆角亮背景等碎块高度明显小于完整字形。
+        heights = [item[3] for item in glyphs]
+        min_full_height = float(np.median(heights)) * _MIN_RELATIVE_HEIGHT
+        glyphs = [item for item in glyphs if item[3] >= min_full_height]
     glyphs.sort(key=lambda item: item[0])
     return glyphs
 
@@ -214,11 +272,11 @@ class QuantityRecognizer:
         prefix = next(
             (index for index, match in enumerate(matches) if match.char == "x"), None
         )
-        digits = [
-            match
-            for match in (matches[prefix + 1 :] if prefix is not None else matches)
-            if match.char.isdigit()
-        ]
+        tail = matches[prefix + 1 :] if prefix is not None else matches
+        digits = [match for match in tail if match.char.isdigit()]
+        # 前缀之后应全部是数字；出现其他字形（如被遮挡粘连的块被判成 x）
+        # 说明读数可能缺位，不能悄悄丢掉这个字形后当成完整数字。
+        stray = [match for match in tail if not match.char.isdigit()]
         if not digits:
             return QuantityResult(
                 raw_text=raw_text,
@@ -229,7 +287,12 @@ class QuantityRecognizer:
 
         string = "".join(match.char for match in digits)
         confidence = float(np.mean([m.score for m in digits]))
-        raw = raw_text if prefix is not None else f"(无x前缀){raw_text}"
+        # 前缀之前的字形属于图标残片/圆角亮块，不计入数量文本。
+        raw = (
+            "".join(match.char for match in matches[prefix:])
+            if prefix is not None
+            else f"(无x前缀){raw_text}"
+        )
         if prefix is None:
             return QuantityResult(
                 quantity=int(string),
@@ -237,6 +300,25 @@ class QuantityRecognizer:
                 confidence=round(confidence, 4),
                 status=STATUS_NEEDS_REVIEW,
                 failure_reason="未识别到 x 前缀，数字仅部分可见",
+            )
+        if stray:
+            return QuantityResult(
+                quantity=int(string),
+                raw_text=raw,
+                confidence=round(confidence, 4),
+                status=STATUS_NEEDS_REVIEW,
+                failure_reason=(
+                    f"数量条中出现非数字字形（{''.join(m.char for m in stray)}），"
+                    "疑似字形粘连或残片，待复核"
+                ),
+            )
+        if _cursor_hides_glyphs(_gray_of(band), glyphs):
+            return QuantityResult(
+                quantity=int(string),
+                raw_text=raw,
+                confidence=round(confidence, 4),
+                status=STATUS_NEEDS_REVIEW,
+                failure_reason="鼠标指针遮挡数字区域，读数可能缺位，待复核",
             )
         if confidence < self.score_review:
             return QuantityResult(
