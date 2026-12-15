@@ -8,6 +8,8 @@ import numpy as np
 from models.schema import STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_OK
 from recognition.quantity import (
     QuantityRecognizer,
+    _enclosed_hole_count,
+    _resolve_glyph_choice,
     _segment_glyphs,
     cursor_occludes_quantity_band,
 )
@@ -169,3 +171,71 @@ def test_empty_card_fails_with_reason():
     assert result.status == STATUS_FAILED
     assert result.quantity is None
     assert result.failure_reason
+
+
+def _solid_block(height: int = 12, width: int = 10) -> np.ndarray:
+    return np.full((height, width), 255, dtype=np.uint8)
+
+
+def _loop_block(height: int = 12, width: int = 10, border: int = 3) -> np.ndarray:
+    mask = np.zeros((height, width), dtype=np.uint8)
+    mask[:border, :] = 255
+    mask[-border:, :] = 255
+    mask[:, :border] = 255
+    mask[:, -border:] = 255
+    return mask
+
+
+def _double_loop_block() -> np.ndarray:
+    mask = np.zeros((18, 10), dtype=np.uint8)
+    mask[0:3, :] = 255
+    mask[8:11, :] = 255
+    mask[15:18, :] = 255
+    mask[:, :3] = 255
+    mask[:, -3:] = 255
+    return mask
+
+
+def test_enclosed_hole_count_distinguishes_open_and_closed_glyphs():
+    assert _enclosed_hole_count(_solid_block()) == 0
+    assert _enclosed_hole_count(_loop_block()) == 1
+    assert _enclosed_hole_count(_double_loop_block()) == 2
+
+
+def test_hole_tie_break_prefers_closed_six_over_open_five():
+    """6 与 5 分数几乎并列时，按字形闭合环拓扑选孔洞一致的 6。"""
+    five = _solid_block(10, 10)
+    six = _loop_block(12, 10)
+    six[2, :] = 255
+    glyph = six.copy()
+    scored = [("5", 0.444, five), ("6", 0.441, six), ("8", 0.300, five)]
+
+    char, score = _resolve_glyph_choice(scored, glyph)
+
+    assert char == "6"
+    assert score == 0.441
+
+
+def test_hole_tie_break_keeps_clear_winner_even_if_holes_differ():
+    """分差超过容差时保持原最高分结果，不靠拓扑翻盘。"""
+    five = _solid_block(10, 10)
+    six = _loop_block(12, 10)
+    glyph = five.copy()  # 7 等无孔字形也可能分子领先
+
+    char, score = _resolve_glyph_choice(
+        [("7", 0.60, five), ("6", 0.40, six)], glyph
+    )
+
+    assert char == "7"
+    assert score == 0.60
+
+
+def test_hole_tie_break_noop_when_best_already_matches_topology():
+    five = _solid_block(10, 10)
+    six = _loop_block(12, 10)
+    char, score = _resolve_glyph_choice(
+        [("5", 0.70, five), ("6", 0.69, six)], five
+    )
+    assert char == "5"
+    assert score == 0.70
+

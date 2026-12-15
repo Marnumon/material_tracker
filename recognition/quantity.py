@@ -58,6 +58,12 @@ _MIN_RELATIVE_HEIGHT = 0.60
 # 用高亮阈值 + 连通域面积识别数量条上的指针遮挡，避免把灰色数字误判成遮挡。
 _CURSOR_BRIGHT = 245
 _CURSOR_MIN_AREA_RATIO = 0.01
+# 字形与模板的孔洞拓扑一致化：游戏字体较方粗，数字 6 顶部横笔与 5 几乎一样，
+# 小字号（15x19）下字形与字体模板 5/6 的相关系数仅差 0.003~0.015，容易把 6 读成 5。
+# 但 6 的下半环闭合（有 1 个内部孔洞）、5 下半左侧开口（无孔洞），拓扑稳定可分。
+# 仅当最高分模板与字形孔洞数不一致、且存在孔洞数一致的近似并列候选（差距在
+# 该容差内）时，改选孔洞一致的候选；其余情况完全保持原匹配结果与置信度。
+_HOLE_TIE_MARGIN = 0.02
 # 常见 Windows 字体路径；按优先级选择第一个存在的。
 _FONT_CANDIDATES = (
     "C:/Windows/Fonts/verdana.ttf",
@@ -103,6 +109,59 @@ def render_glyph_templates(
     if "x" not in templates or not any(ch in templates for ch in "0123456789"):
         raise ValueError("字体渲染出的字形模板不完整")
     return templates
+
+
+def _enclosed_hole_count(mask: np.ndarray) -> int:
+    """统计二值字形（前景 >127）内部被笔画完全包围的背景孔洞数量。
+
+    只数不接触外边框的背景连通域：0 无孔洞、8 两个、6/9/0 一个。
+    与具体像素尺寸、字体来源无关，只是拓扑特征。
+    """
+    foreground = (mask > 127).astype(np.uint8)
+    if foreground.size == 0:
+        return 0
+    background = (1 - foreground).astype(np.uint8)
+    height, width = foreground.shape[:2]
+    count, _, stats, _ = cv2.connectedComponentsWithStats(background, 4)
+    holes = 0
+    for index in range(1, count):
+        x, y, hole_w, hole_h, _ = (int(v) for v in stats[index])
+        if (
+            x > 0
+            and y > 0
+            and x + hole_w < width
+            and y + hole_h < height
+        ):
+            holes += 1
+    return holes
+
+
+def _resolve_glyph_choice(
+    scored: list[tuple[str, float, np.ndarray]], glyph: np.ndarray
+) -> tuple[str, float]:
+    """在字形模板匹配结果中选出最终字符（孔洞拓扑平局再判定）。
+
+    取相关系数最高的模板；若它与字形的孔洞数不一致，而存在孔洞数一致、
+    分差不超过 ``_HOLE_TIE_MARGIN`` 的候选，则改选该候选中分数最高者。
+    这样 6/5 形状相近、分数几乎并列时用闭合环拓扑纠正，其他数字和
+    分差明显的场景不受影响。
+    """
+    best_char, best_score, best_template = max(
+        scored, key=lambda item: item[1]
+    )
+    glyph_holes = _enclosed_hole_count(glyph)
+    if _enclosed_hole_count(best_template) == glyph_holes:
+        return best_char, best_score
+    consistent = [
+        item
+        for item in scored
+        if item[1] >= best_score - _HOLE_TIE_MARGIN
+        and _enclosed_hole_count(item[2]) == glyph_holes
+    ]
+    if not consistent:
+        return best_char, best_score
+    char, score, _ = max(consistent, key=lambda item: item[1])
+    return char, score
 
 
 def _quantity_band(card_image: np.ndarray) -> np.ndarray:
@@ -257,14 +316,14 @@ class QuantityRecognizer:
 
         matches: list[GlyphMatch] = []
         for x, _, width, height, glyph in glyphs:
-            best_char, best_score = "", -1.0
+            scored: list[tuple[str, float, np.ndarray]] = []
             for char, template in self.templates.items():
                 scaled = cv2.resize(
                     template, (width, height), interpolation=cv2.INTER_AREA
                 )
                 score = float(cv2.matchTemplate(glyph, scaled, cv2.TM_CCOEFF_NORMED)[0, 0])
-                if score > best_score:
-                    best_char, best_score = char, score
+                scored.append((char, score, scaled))
+            best_char, best_score = _resolve_glyph_choice(scored, glyph)
             matches.append(GlyphMatch(best_char, best_score, x))
 
         raw_text = "".join(match.char for match in matches)
