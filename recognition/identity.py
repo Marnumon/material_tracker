@@ -30,12 +30,19 @@ from models.schema import (
     IdentityResult,
 )
 
-# 模板相对缩放搜索。全屏截图里卡片与模板尺寸接近，少量相对缩放即可覆盖；
-# 局部截图（只截材料区域）画面更小、卡片宽度约为全屏的 0.6~0.85，
-# 需要向下覆盖更小尺度，否则模板比卡片还大、完全无法匹配。
-_TEMPLATE_SCALES = (
-    0.60, 0.65, 0.70, 0.75, 0.78, 0.80, 0.85, 0.90,
-    0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.30,
+# 模板相对缩放搜索。全屏截图里卡片与模板尺寸接近（171px vs 167px），
+# 只需覆盖 0.85~1.30 的原搜索范围；局部截图（只截材料区域）画面更小、
+# 卡片约为全屏的 0.6~0.9（实测最佳尺度集中在 0.80），需要向下覆盖小尺度。
+# 按帧类型分别给出两套尺度，避免每张卡都扫全部尺度让分析耗时翻倍。
+_FULLSCREEN_SCALES = (0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.30)
+# 局部裁剪保留到 1.00 兜底「只裁剪不缩放」的局部截图；超尺寸模板会被尺寸
+# 检查直接跳过，对实际缩小的局部卡几乎没有额外计算。
+_PARTIAL_CROP_SCALES = (
+    0.60, 0.65, 0.70, 0.75, 0.78, 0.80, 0.85, 0.90, 0.95, 1.00,
+)
+# 未指明帧类型时（直接调用 recognize/rank）的保底集合，覆盖两种场景。
+_TEMPLATE_SCALES = tuple(
+    sorted(set(_FULLSCREEN_SCALES) | set(_PARTIAL_CROP_SCALES))
 )
 # 贴边裁切容错：局部截图可能把卡片上沿/侧边裁掉几像素，模板整体必须落在
 # 裁剪内会错位。匹配前用复制边界补一圈窄边，让模板可略微探出裁剪边缘，
@@ -124,19 +131,37 @@ class IdentityRecognizer:
         self.scales = scales
         self.score_weak, self.margin_weak = weak_scores
 
-    def rank(self, card_image: np.ndarray, top_n: int = 2) -> list[TemplateMatch]:
+    def _scales_for(self, partial_crop: bool | None) -> tuple[float, ...]:
+        """按帧类型返回尺度列表；None 表示未指明类型，用构造时的保底集合。"""
+        if partial_crop is None:
+            return self.scales
+        return _PARTIAL_CROP_SCALES if partial_crop else _FULLSCREEN_SCALES
+
+    def rank(
+        self,
+        card_image: np.ndarray,
+        top_n: int = 2,
+        partial_crop: bool | None = None,
+    ) -> list[TemplateMatch]:
         """返回按匹配分降序排列的模板证据。
 
         模板作为匹配核在卡片裁剪内滑动，因此不要求 bbox 精确对齐图标；
         缩放搜索只作用于模板自身，不含任何截图绝对坐标。
+        partial_crop 由调用方按整帧传入：True 用局部裁剪尺度、False 用全屏
+        尺度，None 时使用构造时给定的 scales（默认覆盖两种场景）。
         """
         if card_image is None or card_image.size == 0:
             return []
+        scales = self._scales_for(partial_crop)
         card = (
             cv2.cvtColor(card_image, cv2.COLOR_GRAY2BGR)
             if card_image.ndim == 2
             else card_image
         )
+        # 补边只提供平移余量，让模板可略微探出裁剪边缘；模板是否放得下
+        # 仍按未补边的原卡片尺寸判断，否则复制出来的边缘会让更大的模板尺度
+        # 也变成「可匹配」，平白多跑无效匹配。
+        original_height, original_width = card.shape[:2]
         pad = max(1, int(round(min(card.shape[:2]) * _BORDER_PAD_RATIO)))
         card = cv2.copyMakeBorder(
             card, pad, pad, pad, pad, cv2.BORDER_REPLICATE
@@ -149,7 +174,7 @@ class IdentityRecognizer:
                 else template
             )
             best_score, best_scale = -1.0, 1.0
-            for scale in self.scales:
+            for scale in scales:
                 scaled = cv2.resize(
                     tpl,
                     None,
@@ -158,8 +183,8 @@ class IdentityRecognizer:
                     interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC,
                 )
                 if (
-                    scaled.shape[0] > card.shape[0]
-                    or scaled.shape[1] > card.shape[1]
+                    scaled.shape[0] > original_height
+                    or scaled.shape[1] > original_width
                 ):
                     continue
                 response = cv2.matchTemplate(card, scaled, cv2.TM_CCOEFF_NORMED)
@@ -170,9 +195,14 @@ class IdentityRecognizer:
         results.sort(key=lambda item: item.score, reverse=True)
         return results[:top_n]
 
-    def recognize(self, card_image: np.ndarray) -> IdentityResult:
-        """识别一张卡片的材料身份，失败时保留状态与原因。"""
-        ranked = self.rank(card_image, top_n=2)
+    def recognize(
+        self, card_image: np.ndarray, partial_crop: bool | None = None
+    ) -> IdentityResult:
+        """识别一张卡片的材料身份，失败时保留状态与原因。
+
+        partial_crop 语义见 rank：由 pipeline 按整帧是否局部裁剪传入。
+        """
+        ranked = self.rank(card_image, top_n=2, partial_crop=partial_crop)
         if not ranked:
             return IdentityResult(
                 status=STATUS_FAILED,

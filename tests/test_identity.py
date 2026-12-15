@@ -198,3 +198,74 @@ def test_icon_clipped_at_crop_border_is_recognized(tmp_path):
 
     assert result.status == STATUS_OK
     assert result.material_id == "幽影石"
+
+
+def test_frame_type_scale_lists_cover_only_their_own_range(tmp_path):
+    """按帧类型裁剪尺度：全屏沿用原 9 个尺度，局部裁剪只搜小尺度。"""
+    from recognition.identity import _FULLSCREEN_SCALES, _PARTIAL_CROP_SCALES
+
+    known = _template("circle")
+    cv2.imencode(".png", known)[1].tofile(str(tmp_path / "幽影石.png"))
+    recognizer = IdentityRecognizer(templates_dir=str(tmp_path))
+
+    assert recognizer._scales_for(None) == recognizer.scales
+    assert recognizer._scales_for(False) == _FULLSCREEN_SCALES
+    assert recognizer._scales_for(True) == _PARTIAL_CROP_SCALES
+    assert len(_FULLSCREEN_SCALES) == 9
+    assert _FULLSCREEN_SCALES[0] >= 0.85
+    assert min(_PARTIAL_CROP_SCALES) <= 0.60
+    assert 1.00 in _PARTIAL_CROP_SCALES  # 兜底只裁剪不缩放的局部截图
+
+    full_card = _card_with(known)
+    small_card = cv2.resize(
+        full_card, None, fx=0.70, fy=0.70, interpolation=cv2.INTER_AREA
+    )
+    assert recognizer.rank(full_card, partial_crop=False)[0].scale == 1.0
+    assert recognizer.rank(small_card, partial_crop=True)[0].scale == 0.70
+
+
+def test_frame_type_limits_scale_search_calls(monkeypatch, tmp_path):
+    """确认实际搜索的尺度随帧类型裁剪，而不是每张卡都扫全部 15 个尺度。"""
+    from recognition.identity import _FULLSCREEN_SCALES, _PARTIAL_CROP_SCALES
+
+    known = _template("circle")
+    cv2.imencode(".png", known)[1].tofile(str(tmp_path / "幽影石.png"))
+    recognizer = IdentityRecognizer(templates_dir=str(tmp_path))
+    full_card = _card_with(known)
+    small_card = cv2.resize(
+        full_card, None, fx=0.70, fy=0.70, interpolation=cv2.INTER_AREA
+    )
+    seen: list[float] = []
+    original = cv2.resize
+
+    def spy(src, dsize, *args, **kwargs):
+        if dsize is None and "fx" in kwargs:
+            seen.append(kwargs["fx"])
+        return original(src, dsize, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, "resize", spy)
+    recognizer.rank(full_card, partial_crop=False)
+    assert seen == list(_FULLSCREEN_SCALES)
+    seen.clear()
+    recognizer.rank(small_card, partial_crop=True)
+    assert seen == list(_PARTIAL_CROP_SCALES)
+
+
+def test_padding_does_not_let_oversized_templates_match(monkeypatch, tmp_path):
+    """补边只给平移余量：模板放不下的尺度不能因复制边缘而变成可匹配。"""
+    known = _template("circle")  # 模板 60x80
+    cv2.imencode(".png", known)[1].tofile(str(tmp_path / "幽影石.png"))
+    recognizer = IdentityRecognizer(templates_dir=str(tmp_path))
+    card = _card_with(known)[:60, :80]  # 卡片恰好 60x80：原尺寸只能匹配 <=1.0 倍
+    seen: list[tuple[int, int]] = []
+    original = cv2.matchTemplate
+
+    def spy(image, templ, method):
+        seen.append(templ.shape[:2])
+        return original(image, templ, method)
+
+    monkeypatch.setattr(cv2, "matchTemplate", spy)
+    recognizer.rank(card)
+
+    assert seen
+    assert all(height <= 60 and width <= 80 for height, width in seen)

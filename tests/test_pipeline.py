@@ -177,7 +177,7 @@ def test_frame_from_image_keeps_truncated_flag(monkeypatch) -> None:
     """检测层的残缺标记必须传到关联层，否则无法自动消解。"""
 
     class _Identity:
-        def recognize(self, crop):
+        def recognize(self, crop, partial_crop=None):
             return IdentityResult(material_id="海神花", status=STATUS_OK, confidence=0.9)
 
     class _Quantity:
@@ -206,7 +206,7 @@ def test_frame_from_image_marks_cursor_occluded_card(monkeypatch) -> None:
     """鼠标遮挡也要进入不可靠观察标记，才能被完整帧证据取代。"""
 
     class _Identity:
-        def recognize(self, crop):
+        def recognize(self, crop, partial_crop=None):
             return IdentityResult(material_id="彩玉花", status=STATUS_OK, confidence=0.9)
 
     class _Quantity:
@@ -314,3 +314,39 @@ def test_analyze_round_keeps_strict_association_for_fullscreen_frames(monkeypatc
     assert result.offsets == [0, None]
     assert result.stack_count == 1
     assert set(result.snapshot.materials) == {"蜂窝"}
+
+
+def test_frame_from_image_passes_partial_crop_to_recognizers(monkeypatch) -> None:
+    """局部裁剪标记必须传给身份与数量：前者按局部尺度搜索，后者启用小字号阈值。"""
+    from types import SimpleNamespace
+
+    received: list[tuple[str, bool]] = []
+
+    class _Identity:
+        def recognize(self, crop, partial_crop=None):
+            received.append(("identity", partial_crop))
+            return IdentityResult(material_id="海神花", status=STATUS_OK, confidence=0.9)
+
+    class _Quantity:
+        def recognize(self, crop, small_glyphs=None):
+            received.append(("quantity", small_glyphs))
+            return QuantityResult(quantity=514, status=STATUS_OK, confidence=0.8)
+
+    card = CardCandidate((0, 0, 80, 120), 0, 0, 1.0, CARD_OK, True)
+    monkeypatch.setattr(
+        pipeline, "read_image", lambda path: np.zeros((200, 200, 3), dtype=np.uint8)
+    )
+    monkeypatch.setattr(pipeline, "detect_grid_lines", lambda image: None)
+    monkeypatch.setattr(pipeline, "detect_cards", lambda image, grid, region: [card])
+    monkeypatch.setattr(pipeline, "cursor_occludes_quantity_band", lambda crop: False)
+
+    for bbox, expected in (((0, 0, 200, 200), True), ((20, 30, 150, 160), False)):
+        received.clear()
+        monkeypatch.setattr(
+            pipeline,
+            "detect_backpack_region",
+            lambda image, bbox=bbox: SimpleNamespace(bbox=bbox),
+        )
+        frame = pipeline.frame_from_image("fake.png", _Identity(), _Quantity())
+        assert frame.partial_crop is expected
+        assert received == [("identity", expected), ("quantity", expected)]

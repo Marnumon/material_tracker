@@ -69,7 +69,9 @@ def frame_from_image(
     for card in cards:
         x1, y1, x2, y2 = card.bbox
         crop = image[y1:y2, x1:x2]
-        identity_result = identity.recognize(crop)
+        # 按帧类型裁剪模板尺度搜索：局部裁剪只搜小尺度、全屏只搜原尺度，
+        # 与数量的小字号阈值一样由整帧是否局部裁剪决定。
+        identity_result = identity.recognize(crop, partial_crop=partial_crop)
         # 局部裁剪截图整体缩小，数量数字需启用小字号阈值；全屏截图禁用。
         quantity_result = quantity.recognize(crop, small_glyphs=partial_crop)
         cursor_occluded = cursor_occludes_quantity_band(crop)
