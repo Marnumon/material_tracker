@@ -437,3 +437,74 @@ def test_normalize_card_columns_restores_narrow_cell_from_column_consensus() -> 
         assert bbox[2] - bbox[0] == 150, (row, col, bbox)
         assert bbox[0] == (100, 300, 500)[col], (row, col, bbox)
 
+
+def _partial_crop_grid(
+    cols: int, rows: int, pitch: int = 158, card_w: int = 137, card_h: int = 152
+) -> np.ndarray:
+    """局部裁剪截图：材料网格紧贴画面四边，没有全屏场景留白。"""
+    width = (cols - 1) * pitch + card_w
+    height = (rows - 1) * pitch + card_h
+    img = np.full((height, width, 3), (25, 25, 25), dtype=np.uint8)
+    for row in range(rows):
+        for col in range(cols):
+            x, y = col * pitch, row * pitch
+            cv2.rectangle(img, (x, y), (x + card_w - 1, y + card_h - 1), (225, 225, 225), -1)
+            cv2.rectangle(img, (x + 20, y + 20), (x + card_w - 20, y + 90), (110, 110, 110), 2)
+            cv2.rectangle(img, (x + 4, y + card_h - 42), (x + card_w - 4, y + card_h - 4), (35, 35, 35), -1)
+    return img
+
+
+def test_partial_crop_grid_without_margins_is_detected() -> None:
+    """网格占满整图时（2 行大图/多行图）仍应估计出周期并识别所有卡片。"""
+    for cols, rows in ((6, 2), (6, 5)):
+        img = _partial_crop_grid(cols, rows)
+        grid = detect_grid_lines(img)
+
+        assert abs(grid.x_period - 158) <= 4
+        assert abs(grid.y_period - 158) <= 4
+        region = detect_backpack_region(img)
+        cards = detect_cards(img, grid, region)
+        assert len(cards) == cols * rows
+        assert all(card.status == STATUS_OK for card in cards)
+        # 贴图像边界的卡片尺寸与其它卡一致，不应被当成被裁掉的残卡。
+        assert all(not card.truncated for card in cards)
+
+
+def test_single_row_grid_reuses_period_from_other_axis(monkeypatch) -> None:
+    """单行/单列没有同轴中心差时，用另一轴周期补齐而不是直接失败。"""
+    from recognition import card_detector as module
+
+    img = np.zeros((300, 600, 3), dtype=np.uint8)
+    monkeypatch.setattr(
+        module, "_card_blocks",
+        lambda mask: [(50, 100), (210, 100), (370, 100), (530, 100)],
+    )
+    x_lines, y_lines, px, py = module._card_grid_lines(img)
+
+    assert (px, py) == (160, 160)
+    assert x_lines and y_lines
+    assert y_lines[1] - y_lines[0] == 160
+
+
+def test_snap_bbox_to_border_when_card_extends_to_frame_edge() -> None:
+    from recognition.card_detector import _snap_bbox_to_frame_border
+
+    mask = np.ones((100, 100), dtype=np.uint8)
+    assert _snap_bbox_to_frame_border((8, 8, 92, 92), (0, 0, 100, 100), mask) == (
+        0, 0, 100, 100
+    )
+    # 条带里不是卡片色（例如卡片与图像边之间有背景间隙）时不吸附。
+    sparse = np.zeros((100, 100), dtype=np.uint8)
+    sparse[30:70, 30:70] = 1
+    assert _snap_bbox_to_frame_border((28, 28, 72, 72), (0, 0, 100, 100), sparse) == (
+        28, 28, 72, 72
+    )
+    # 灰度图没有卡片色 mask，保持原框。
+    assert _snap_bbox_to_frame_border((8, 8, 92, 92), (0, 0, 100, 100), None) == (
+        8, 8, 92, 92
+    )
+    # 网格单元不贴图像边界时不做吸附。
+    assert _snap_bbox_to_frame_border((12, 12, 88, 88), (10, 10, 90, 90), mask) == (
+        12, 12, 88, 88
+    )
+

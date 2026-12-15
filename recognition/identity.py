@@ -30,8 +30,17 @@ from models.schema import (
     IdentityResult,
 )
 
-# 模板相对缩放搜索。真实卡片与模板尺寸接近，少量相对缩放即可覆盖采集差异。
-_TEMPLATE_SCALES = (0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.30)
+# 模板相对缩放搜索。全屏截图里卡片与模板尺寸接近，少量相对缩放即可覆盖；
+# 局部截图（只截材料区域）画面更小、卡片宽度约为全屏的 0.6~0.85，
+# 需要向下覆盖更小尺度，否则模板比卡片还大、完全无法匹配。
+_TEMPLATE_SCALES = (
+    0.60, 0.65, 0.70, 0.75, 0.78, 0.80, 0.85, 0.90,
+    0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.30,
+)
+# 贴边裁切容错：局部截图可能把卡片上沿/侧边裁掉几像素，模板整体必须落在
+# 裁剪内会错位。匹配前用复制边界补一圈窄边，让模板可略微探出裁剪边缘，
+# 同时不改变正常卡片（原本高分匹配）的判定。
+_BORDER_PAD_RATIO = 0.025
 # 分数阈值：真实帧上正确匹配普遍 >=0.87。
 # - >= _SCORE_OK：认定为采集物（还要过 margin 关）。
 # - [_SCORE_REVIEW, _SCORE_OK)：擦边区，疑似被反光/遮挡压低的采集物，标待复核，
@@ -127,6 +136,10 @@ class IdentityRecognizer:
             cv2.cvtColor(card_image, cv2.COLOR_GRAY2BGR)
             if card_image.ndim == 2
             else card_image
+        )
+        pad = max(1, int(round(min(card.shape[:2]) * _BORDER_PAD_RATIO)))
+        card = cv2.copyMakeBorder(
+            card, pad, pad, pad, pad, cv2.BORDER_REPLICATE
         )
         results: list[TemplateMatch] = []
         for material_id, template in self._items:

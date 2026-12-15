@@ -50,6 +50,9 @@ class FrameCells:
 
     frame_id: str
     cells: list[CellObservation] = field(default_factory=list)
+    # 截图是否本身就是紧贴材料网格的局部裁剪（网格区域几乎铺满整张图）。
+    # 全屏截图有周围场景/UI，不会满足该条件。
+    partial_crop: bool = False
 
 
 @dataclass
@@ -220,11 +223,18 @@ def associate(
     frames: list[FrameCells],
     max_offset: int = _DEFAULT_MAX_OFFSET,
     min_votes: int = _DEFAULT_MIN_VOTES,
+    allow_disjoint: bool = False,
 ) -> tuple[list[LinkedStack], list[int | None]]:
     """把多帧观察关联成去重后的堆叠格列表。
 
     frames[0] 作为参考帧，其余帧各自估计相对它的行偏移；偏移证据不足的帧
     被跳过（其观察不进入快照），并返回 None 供调用方标记完整性。
+
+    allow_disjoint=True 时（局部裁剪截图，多张图可能分别只拍上下不重叠的
+    几行）：若某帧与已纳入帧没有任何共同采集物（不存在需要去重的重叠格），
+    不强行决定它相对参考帧的真实行号，而是把它作为独立数据块追加到已占用
+    行之后，保留全部观察且避免行号冲突；一旦存在共同材料却凑不够偏移票数，
+    仍返回 None 标为未解析，不猜测对齐。
 
     Returns:
         (堆叠格列表, 每帧相对参考帧的偏移列表)；参考帧偏移为 0。
@@ -234,10 +244,31 @@ def associate(
 
     reference = frames[0]
     offsets: list[int | None] = [0]
+    occupied_rows = {cell.row for cell in reference.cells}
+    accepted_ids = {
+        cell.identity.material_id
+        for cell in reference.cells
+        if cell.identity.status == STATUS_OK and cell.identity.material_id
+    }
     for frame in frames[1:]:
-        offsets.append(
-            estimate_row_offset(reference, frame, max_offset, min_votes)
-        )
+        offset = estimate_row_offset(reference, frame, max_offset, min_votes)
+        frame_ids = {
+            cell.identity.material_id
+            for cell in frame.cells
+            if cell.identity.status == STATUS_OK and cell.identity.material_id
+        }
+        if (
+            offset is None
+            and allow_disjoint
+            and frame.cells
+            and not (frame_ids & accepted_ids)
+        ):
+            next_row = max(occupied_rows) + 1 if occupied_rows else 0
+            offset = next_row - min(cell.row for cell in frame.cells)
+        offsets.append(offset)
+        if offset is not None:
+            occupied_rows.update(cell.row + offset for cell in frame.cells)
+            accepted_ids.update(frame_ids)
 
     # 用参考帧坐标系汇总：键为 (row, col)，值为该格各帧观察。
     grouped: dict[tuple[int, int], list[tuple[str, CellObservation]]] = defaultdict(list)

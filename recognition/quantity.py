@@ -34,6 +34,12 @@ _BAND_BOTTOM_RATIO = 0.72
 # 数量条上方可能带图标残片，中位数会被拉高；低分位数更接近纯黑背景。
 _BACKGROUND_PERCENTILE = 10
 _THRESHOLD_RATIO = 0.30
+# 小字号（局部截图卡片更小，数字高度约 21px，模板原生数字高度约 30px）：
+# 抗锯齿亮边占笔画比例更大，同一 0.30 阈值会把笔画二值化得明显偏粗，
+# 2/6 等字形的结构被糊成 1/5。整帧判定为局部裁剪且相对模板数字高度
+# 低于该比例时改用更高阈值，把抗锯齿边缘剔薄；全屏截图不启用。
+_SMALL_GLYPH_HEIGHT_RATIO = 0.80
+_THRESHOLD_RATIO_SMALL = 0.50
 # 字符连通域的相对筛选条件。
 _MIN_AREA_RATIO = 0.005
 _MIN_HEIGHT_RATIO = 0.20
@@ -235,14 +241,18 @@ def _cursor_hides_glyphs(
     return False
 
 
-def _segment_glyphs(band: np.ndarray) -> list[tuple[int, int, int, int, np.ndarray]]:
+def _segment_glyphs(
+    band: np.ndarray, threshold_ratio: float = _THRESHOLD_RATIO
+) -> list[tuple[int, int, int, int, np.ndarray]]:
     """在数量条中分割白色字符，返回按 x 排序的 (x, y, w, h, 二值图)。"""
     gray = _gray_of(band)
     if gray.size == 0:
         return []
     background = float(np.percentile(gray, _BACKGROUND_PERCENTILE))
     highlight = float(np.percentile(gray, 95))
-    threshold = int(max(40.0, background + (highlight - background) * _THRESHOLD_RATIO))
+    threshold = int(
+        max(40.0, background + (highlight - background) * threshold_ratio)
+    )
     binary = (gray > threshold).astype(np.uint8) * 255
     count, _, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
     min_area = max(20.0, binary.size * _MIN_AREA_RATIO)
@@ -297,8 +307,16 @@ class QuantityRecognizer:
         self.score_ok = score_ok
         self.score_review = score_review
 
-    def recognize(self, card_image: np.ndarray) -> QuantityResult:
-        """识别一张卡片的数量；失败时保留状态与原因。"""
+    def recognize(
+        self, card_image: np.ndarray, small_glyphs: bool | None = None
+    ) -> QuantityResult:
+        """识别一张卡片的数量；失败时保留状态与原因。
+
+        small_glyphs 由调用方按整帧是否局部裁剪截图传入：局部截图的
+        卡片整体更小，数字笔画抗锯齿占比高，需改用更高的二值化阈值；
+        全屏截图（False）即使个别卡片框被裁导致字形偏矮，也不改阈值。
+        未提供上下文（None，单卡调试/实验脚本）时按字形相对模板高度自动判断。
+        """
         band = _quantity_band(card_image)
         if band.size == 0:
             return QuantityResult(
@@ -308,6 +326,24 @@ class QuantityRecognizer:
         if self.band_ratio != _BAND_BOTTOM_RATIO and card_image.ndim >= 2:
             band = card_image[int(card_image.shape[0] * self.band_ratio) :, :]
         glyphs = _segment_glyphs(band)
+        if glyphs and self.templates:
+            digit_heights = [
+                template.shape[0]
+                for char, template in self.templates.items()
+                if char.isdigit()
+            ]
+            reference_height = (
+                float(np.median(digit_heights)) if digit_heights else 0.0
+            )
+            tallest = max(item[3] for item in glyphs)
+            if (
+                reference_height > 0
+                and small_glyphs is not False
+                and tallest < reference_height * _SMALL_GLYPH_HEIGHT_RATIO
+            ):
+                thin_glyphs = _segment_glyphs(band, _THRESHOLD_RATIO_SMALL)
+                if thin_glyphs:
+                    glyphs = thin_glyphs
         if not glyphs:
             return QuantityResult(
                 status=STATUS_FAILED,

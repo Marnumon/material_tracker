@@ -176,3 +176,62 @@ def test_no_complete_evidence_keeps_truncated_conflict() -> None:
     assert stack.quantity.quantity is None
     assert "跨帧数量不一致" in stack.quantity.failure_reason
     assert stack.resolution_note == ""
+
+
+def test_allow_disjoint_appends_non_overlapping_frame_as_new_block() -> None:
+    """局部截图两帧分别拍上下不重叠的行：无共同材料时独立追加，不丢观察。"""
+    a = FrameCells(
+        "top",
+        [_obs(0, c, "蜂窝", 100 + c) for c in range(3)]
+        + [_obs(1, c, "睡铃", 200 + c) for c in range(3)],
+    )
+    b = FrameCells(
+        "bottom",
+        [_obs(0, c, "海藻", 300 + c) for c in range(3)]
+        + [_obs(1, c, "幽影石", 400 + c) for c in range(3)],
+    )
+
+    strict_stacks, strict_offsets = associate([a, b])
+    stacks, offsets = associate([a, b], allow_disjoint=True)
+
+    assert strict_offsets == [0, None]
+    assert len(strict_stacks) == 6
+    # 追加到已占用行（0、1）之后，从第 2 行起，不与已有行号冲突。
+    assert offsets == [0, 2]
+    assert len(stacks) == 12
+    assert {stack.row for stack in stacks} == {0, 1, 2, 3}
+    assert all(stack.link_status == STATUS_OK for stack in stacks)
+    assert all(stack.failure_reason == "" for stack in stacks)
+    bottom = [stack for stack in stacks if stack.row >= 2]
+    assert {stack.identity.material_id for stack in bottom} == {"海藻", "幽影石"}
+
+
+def test_allow_disjoint_tracks_occupied_rows_across_frames() -> None:
+    """第三张不重叠截图必须追加在已占用行之后，不能与第二块行号重合。"""
+    a = FrameCells("a", [_obs(0, 0, "蜂窝", 100), _obs(1, 0, "睡铃", 101)])
+    b = FrameCells("b", [_obs(0, 0, "海藻", 200), _obs(1, 0, "幽影石", 201)])
+    c = FrameCells("c", [_obs(0, 0, "彩玉花", 300), _obs(1, 0, "短木莲", 301)])
+
+    stacks, offsets = associate([a, b, c], allow_disjoint=True)
+
+    assert offsets == [0, 2, 4]
+    assert {stack.row for stack in stacks} == {0, 1, 2, 3, 4, 5}
+    assert len(stacks) == 6
+
+
+def test_allow_disjoint_still_rejects_shared_material_without_votes() -> None:
+    """有共同材料却凑不够偏移票数时不猜测，仍返回 None 并跳过该帧。"""
+    a = FrameCells(
+        "a",
+        [_obs(0, 0, "蜂窝", 100), _obs(0, 1, "海藻", 200), _obs(0, 2, "幽影石", 300)],
+    )
+    b = FrameCells(
+        "b",
+        [_obs(0, 0, "蜂窝", 100), _obs(0, 1, "睡铃", 201), _obs(0, 2, "彩玉花", 301)],
+    )
+
+    stacks, offsets = associate([a, b], allow_disjoint=True)
+
+    assert offsets == [0, None]
+    assert len(stacks) == 3
+    assert {stack.identity.material_id for stack in stacks} == {"蜂窝", "海藻", "幽影石"}

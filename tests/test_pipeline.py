@@ -181,7 +181,7 @@ def test_frame_from_image_keeps_truncated_flag(monkeypatch) -> None:
             return IdentityResult(material_id="海神花", status=STATUS_OK, confidence=0.9)
 
     class _Quantity:
-        def recognize(self, crop):
+        def recognize(self, crop, small_glyphs=None):
             return QuantityResult(quantity=514, status=STATUS_OK, confidence=0.8)
 
     card = CardCandidate(
@@ -210,7 +210,7 @@ def test_frame_from_image_marks_cursor_occluded_card(monkeypatch) -> None:
             return IdentityResult(material_id="彩玉花", status=STATUS_OK, confidence=0.9)
 
     class _Quantity:
-        def recognize(self, crop):
+        def recognize(self, crop, small_glyphs=None):
             return QuantityResult(quantity=41, status=STATUS_OK, confidence=0.6)
 
     card = CardCandidate((0, 0, 80, 120), 0, 0, 1.0, CARD_OK, True)
@@ -226,3 +226,91 @@ def test_frame_from_image_marks_cursor_occluded_card(monkeypatch) -> None:
 
     assert frame.cells[0].truncated is True
     assert "鼠标" in frame.cells[0].truncation_reason
+
+
+def test_frame_from_image_marks_partial_crop_when_grid_fills_frame(monkeypatch) -> None:
+    """背包区域几乎铺满整图时标记为局部裁剪；全屏截图不标记。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        pipeline, "read_image", lambda path: np.zeros((200, 200, 3), dtype=np.uint8)
+    )
+    monkeypatch.setattr(pipeline, "detect_grid_lines", lambda image: None)
+    monkeypatch.setattr(pipeline, "detect_cards", lambda image, grid, region: [])
+
+    for bbox, expected in (
+        ((0, 0, 200, 200), True),
+        ((10, 10, 190, 190), True),
+        ((20, 30, 150, 160), False),
+    ):
+        monkeypatch.setattr(
+            pipeline,
+            "detect_backpack_region",
+            lambda image, bbox=bbox: SimpleNamespace(bbox=bbox),
+        )
+        frame = pipeline.frame_from_image("fake.png", object(), object())
+        assert frame.partial_crop is expected, bbox
+
+
+def _round_cell(row: int, col: int, material: str, quantity: int):
+    from inventory import CellObservation
+
+    return CellObservation(
+        row=row,
+        col=col,
+        identity=IdentityResult(material_id=material, status=STATUS_OK, confidence=0.95),
+        quantity=QuantityResult(quantity=quantity, status=STATUS_OK, confidence=0.9),
+    )
+
+
+def test_analyze_round_allows_disjoint_frames_when_all_partial(monkeypatch) -> None:
+    """所有帧都是局部裁剪时，不重叠的两帧应作为独立块保留并产出完整快照。"""
+    from inventory import FrameCells
+
+    frames = {
+        "a.png": FrameCells(
+            "a",
+            [_round_cell(0, 0, "蜂窝", 100), _round_cell(1, 0, "睡铃", 200)],
+            partial_crop=True,
+        ),
+        "b.png": FrameCells(
+            "b",
+            [_round_cell(0, 0, "海藻", 300), _round_cell(1, 0, "幽影石", 400)],
+            partial_crop=True,
+        ),
+    }
+    monkeypatch.setattr(
+        pipeline, "frame_from_image", lambda path, identity, quantity: frames[path]
+    )
+
+    result = pipeline.analyze_round(["a.png", "b.png"], "t1", "before", object(), object())
+
+    assert result.offsets == [0, 2]
+    assert result.stack_count == 4
+    assert {name for name in result.snapshot.materials} == {
+        "蜂窝", "睡铃", "海藻", "幽影石",
+    }
+    assert result.snapshot.completeness == "complete"
+
+
+def test_analyze_round_keeps_strict_association_for_fullscreen_frames(monkeypatch) -> None:
+    """只要有一帧不是局部裁剪（全屏截图），就保持原有严格关联规则。"""
+    from inventory import FrameCells
+
+    frames = {
+        "a.png": FrameCells(
+            "a", [_round_cell(0, 0, "蜂窝", 100)], partial_crop=False
+        ),
+        "b.png": FrameCells(
+            "b", [_round_cell(0, 0, "海藻", 300)], partial_crop=True
+        ),
+    }
+    monkeypatch.setattr(
+        pipeline, "frame_from_image", lambda path, identity, quantity: frames[path]
+    )
+
+    result = pipeline.analyze_round(["a.png", "b.png"], "t1", "before", object(), object())
+
+    assert result.offsets == [0, None]
+    assert result.stack_count == 1
+    assert set(result.snapshot.materials) == {"蜂窝"}

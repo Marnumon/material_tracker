@@ -57,12 +57,21 @@ _CARD_H_MAX = 45           # 暖色/中性色上限；灰度图 H=0 天然满足
 _CARD_H_WRAP_MIN = 170      # 红色环绕段也视为暖色
 _CLOSE_W_RATIO = 1 / 300   # 形态学闭合核宽，按图宽比例
 _CLOSE_H_RATIO = 1 / 200   # 形态学闭合核高，按图高比例
-_BLK_W_RANGE = (0.03, 0.20)   # 卡片块宽占图宽比例（兼容高分辨率真实图与合成图）
-_BLK_H_RANGE = (0.02, 0.15)   # 卡片块高占图高比例
+# 块宽/高占图比例。局部截图只裁剪材料区域、画面里几乎没有界面留白时，
+# 卡片块占画面比例会远高于全屏截图（例如 2 行截图里块高占比约 0.35，
+# 单行截图可到 0.7）；上限放宽，再靠高宽比与周期投票排除非卡片噪声。
+_BLK_W_RANGE = (0.03, 0.35)   # 卡片块宽占图宽比例（兼容高分辨率真实图与合成图）
+_BLK_H_RANGE = (0.02, 0.95)   # 卡片块高占图高比例
 _BLK_ASPECT_RANGE = (0.4, 1.2) # 卡片块高宽比
-_COL_PERIOD_RANGE = (0.05, 0.22)  # 列间距占图宽比例
-_ROW_PERIOD_RANGE = (0.08, 0.28)  # 行间距占图高比例
+# 周期占图比例。局部截图只有 2~3 行/列时，周期可占画面一半以上。
+_COL_PERIOD_RANGE = (0.04, 0.60)  # 列间距占图宽比例
+_ROW_PERIOD_RANGE = (0.04, 0.95)  # 行间距占图高比例
 _GRID_TOL_RATIO = 0.065       # 块中心距网格线多少算「对齐」，按周期比例
+# 局部截图会把卡片贴边裁切：卡片本身延伸到图像边界时，Canny 在图像边框上
+# 不产生边缘，细化会误抓内部图标边缘使框缩窄。若图像边界与细化边之间的
+# 条带里卡片色占比足够高，说明该卡片确实延伸到边界，把边吸附回图像边界。
+_SNAP_STRIP_MASK_RATIO = 0.25
+_SNAP_STRIP_MAX_RATIO = 0.35
 
 # 同一帧内材料卡尺寸一致；被 UI 箭头/悬浮物遮挡时检测框会明显变小。
 # 用同帧完整卡的中位数尺寸作基准，低于该比例视为残缺观察。
@@ -213,6 +222,12 @@ def _card_grid_lines(image: np.ndarray) -> tuple[list[int], list[int], int, int]
     py = _period_from_differences(
         ys, int(h * _ROW_PERIOD_RANGE[0]), int(h * _ROW_PERIOD_RANGE[1])
     )
+    # 单行/单列局部截图没有同行（同列）中心差，无法各自求周期；
+    # 背包卡片网格横纵间距一致，用另一轴周期补齐。
+    if px < 4 and py >= 4:
+        px = py
+    if py < 4 and px >= 4:
+        py = px
     if px < 4 or py < 4:
         return [], [], px, py
     phx, phy = _grid_phase(xs, px), _grid_phase(ys, py)
@@ -381,6 +396,54 @@ def _refine_bbox(cell_edges: np.ndarray) -> tuple[tuple[int, int, int, int], flo
     return (left, top, right, bottom), confidence
 
 
+def _snap_bbox_to_frame_border(
+    bbox: tuple[int, int, int, int],
+    cell: tuple[int, int, int, int],
+    card_mask: np.ndarray | None,
+) -> tuple[int, int, int, int]:
+    """卡片紧贴图像边界但边缘细化因无 Canny 边框而内缩时，把边吸附回边界。
+
+    只检查图像边界一侧，且要求边界到细化边之间的条带里卡片浅色占比达到
+    阈值（排除把背景间隙吸进框里）。card_mask 为 None（灰度图）时不处理。
+    """
+    if card_mask is None:
+        return bbox
+    x1, y1, x2, y2 = bbox
+    ax0, ay0, ax1, ay1 = cell
+    height, width = card_mask.shape[:2]
+
+    def _card_fraction(patch: np.ndarray) -> float:
+        return float((patch > 0).mean()) if patch.size else 0.0
+
+    if (
+        ax0 <= 0
+        and 0 < x1 <= (x2 - x1) * _SNAP_STRIP_MAX_RATIO
+        and _card_fraction(card_mask[y1:y2, 0:x1]) >= _SNAP_STRIP_MASK_RATIO
+    ):
+        x1 = 0
+    if (
+        ax1 >= width
+        and x2 < width
+        and 0 < width - x2 <= (x2 - x1) * _SNAP_STRIP_MAX_RATIO
+        and _card_fraction(card_mask[y1:y2, x2:width]) >= _SNAP_STRIP_MASK_RATIO
+    ):
+        x2 = width
+    if (
+        ay0 <= 0
+        and 0 < y1 <= (y2 - y1) * _SNAP_STRIP_MAX_RATIO
+        and _card_fraction(card_mask[0:y1, x1:x2]) >= _SNAP_STRIP_MASK_RATIO
+    ):
+        y1 = 0
+    if (
+        ay1 >= height
+        and y2 < height
+        and 0 < height - y2 <= (y2 - y1) * _SNAP_STRIP_MAX_RATIO
+        and _card_fraction(card_mask[y2:height, x1:x2]) >= _SNAP_STRIP_MASK_RATIO
+    ):
+        y2 = height
+    return (x1, y1, x2, y2)
+
+
 def _extend_to_quantity_band(
     gray: np.ndarray, bbox: tuple[int, int, int, int], cell_bottom: int
 ) -> tuple[int, int, int, int]:
@@ -513,6 +576,7 @@ def detect_cards(
     h, w = gray.shape
     grid = grid or detect_grid_lines(image)
     edges = cv2.Canny(gray, 50, 150)
+    card_mask = _card_color_mask(image) if image.ndim == 3 else None
 
     # 补上图像边界，使被截断的首末行/列也能作为残缺候选出现
     xs = [0] + [x for x in grid.x_lines if 0 < x < w] + [w]
@@ -535,29 +599,56 @@ def detect_cards(
             (lx, ly, rx, ry), confidence = refined
             bbox = (ax0 + lx, ay0 + ly, ax0 + rx, ay0 + ry)
             bbox = _extend_to_quantity_band(gray, bbox, ay1)
+            bbox = _snap_bbox_to_frame_border(bbox, (ax0, ay0, ax1, ay1), card_mask)
             texture = float(cell_edges[ly:ry, lx:rx].mean())
-            complete = (
-                x0 > 0
-                and y0 > 0
-                and x1 < w
-                and y1 < h
-                and bbox[0] > 0
-                and bbox[1] > 0
-                and bbox[2] < w - 1
-                and bbox[3] < h - 1
-            )
             if region is not None:
                 cx = (bbox[0] + bbox[2]) / 2
                 cy = (bbox[1] + bbox[3]) / 2
                 rx1, ry1, rx2, ry2 = region.bbox
                 if not (rx1 <= cx <= rx2 and ry1 <= cy <= ry2):
                     continue
-            raw.append((row, col, bbox, confidence, texture, complete))
+            # 是否被图像边界裁掉：先按检测框是否贴图像边标记，后面再结合
+            # 同帧尺寸判断是"紧贴边界但完整的边缘卡"还是"真被裁掉的残卡"。
+            # 局部截图会把材料网格裁到贴边（甚至网格线外推到图像外），
+            # 但边缘那张卡本身尺寸正常，不应按 grid cell 越界一律判残缺。
+            touches_border = (
+                bbox[0] <= 0
+                or bbox[1] <= 0
+                or bbox[2] >= w - 1
+                or bbox[3] >= h - 1
+            )
+            raw.append((row, col, bbox, confidence, texture, not touches_border))
 
     if not raw:
         return []
 
     raw = _normalize_card_columns(raw)
+    widths = sorted(entry[2][2] - entry[2][0] for entry in raw)
+    heights = sorted(entry[2][3] - entry[2][1] for entry in raw)
+    median_w = widths[len(widths) // 2]
+    median_h = heights[len(heights) // 2]
+    adjusted: list[tuple[int, int, tuple[int, int, int, int], float, float, bool]] = []
+    for row, col, bbox, confidence, texture, inside in raw:
+        complete = inside
+        if not inside:
+            width = bbox[2] - bbox[0]
+            height = bbox[3] - bbox[1]
+            x1, y1, x2, y2 = bbox
+            # 贴边但尺寸与同帧其它卡一致：是完整卡紧贴截图边界，不是残卡。
+            # 高度按宽度（卡片近方形，宽度不受行间 gap 估计差异影响）校验，
+            # 避免某些行框把上一行数量条尾巴算进来后抬高全帧高度中位数，
+            # 把紧贴边界的完整首行误判为残缺。
+            if (
+                x1 >= 0
+                and y1 >= 0
+                and x2 <= w
+                and y2 <= h
+                and width >= median_w * _TRUNCATED_SIZE_RATIO
+                and height >= width * 0.60
+            ):
+                complete = True
+        adjusted.append((row, col, bbox, confidence, texture, complete))
+    raw = adjusted
     median_texture = float(np.median([r[4] for r in raw])) + 1e-6
     candidates: list[CardCandidate] = []
     for row, col, bbox, confidence, texture, complete in raw:

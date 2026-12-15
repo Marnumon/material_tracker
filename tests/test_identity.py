@@ -169,3 +169,32 @@ def test_ambiguous_templates_are_marked_needs_review(tmp_path):
     assert result.status == "needs_review"
     assert result.material_id is None
     assert "分差" in result.failure_reason
+
+
+def test_card_smaller_than_fullscreen_template_is_recognized(tmp_path):
+    """局部截图卡片约缩到全屏的 0.7 倍，尺度搜索必须覆盖更小模板。"""
+    known = _template("circle")
+    cv2.imencode(".png", known)[1].tofile(str(tmp_path / "幽影石.png"))
+    recognizer = IdentityRecognizer(templates_dir=str(tmp_path))
+    small_card = cv2.resize(
+        _card_with(known), None, fx=0.70, fy=0.70, interpolation=cv2.INTER_AREA
+    )
+
+    result = recognizer.recognize(small_card)
+
+    assert result.status == STATUS_OK
+    assert result.material_id == "幽影石"
+
+
+def test_icon_clipped_at_crop_border_is_recognized(tmp_path):
+    """局部截图把图标边缘裁到贴边时，补边容错应保证仍可匹配。"""
+    known = _template("circle")
+    cv2.imencode(".png", known)[1].tofile(str(tmp_path / "幽影石.png"))
+    recognizer = IdentityRecognizer(templates_dir=str(tmp_path))
+    card = _card_with(known)
+    clipped = card[:, 30:]  # 裁掉卡片左侧并切进圆形图标左缘
+
+    result = recognizer.recognize(clipped)
+
+    assert result.status == STATUS_OK
+    assert result.material_id == "幽影石"

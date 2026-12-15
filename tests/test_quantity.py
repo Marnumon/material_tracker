@@ -239,3 +239,69 @@ def test_hole_tie_break_noop_when_best_already_matches_topology():
     assert char == "5"
     assert score == 0.70
 
+
+def test_preview_small_card_uses_thinner_segmentation_threshold(monkeypatch):
+    """局部截图小字号笔画偏粗：小字号上下文应改用更高阈值并仍读对数量。"""
+    import recognition.quantity as module
+
+    calls: list[float] = []
+    original = module._segment_glyphs
+
+    def spy(band, threshold_ratio=0.30):
+        calls.append(threshold_ratio)
+        return original(band, threshold_ratio)
+
+    monkeypatch.setattr(module, "_segment_glyphs", spy)
+    full = _card_with_text("x12596")
+    small = cv2.resize(full, None, fx=0.70, fy=0.70, interpolation=cv2.INTER_AREA)
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+
+    result = recognizer.recognize(small, small_glyphs=True)
+
+    assert result.status == STATUS_OK
+    assert result.quantity == 12596
+    assert 0.50 in calls
+
+
+def test_full_size_card_keeps_default_segmentation_threshold(monkeypatch):
+    """正常字号不触发小字号分支，阈值保持 0.30。"""
+    import recognition.quantity as module
+
+    calls: list[float] = []
+    original = module._segment_glyphs
+
+    def spy(band, threshold_ratio=0.30):
+        calls.append(threshold_ratio)
+        return original(band, threshold_ratio)
+
+    monkeypatch.setattr(module, "_segment_glyphs", spy)
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+
+    result = recognizer.recognize(_card_with_text("x12596"), small_glyphs=False)
+
+    assert result.status == STATUS_OK
+    assert result.quantity == 12596
+    assert calls == [0.30]
+
+
+def test_fullscreen_context_disables_small_glyph_threshold(monkeypatch):
+    """全屏截图个别卡片框截断使字形变矮，也不应改用小字号阈值。"""
+    import recognition.quantity as module
+
+    calls: list[float] = []
+    original = module._segment_glyphs
+
+    def spy(band, threshold_ratio=0.30):
+        calls.append(threshold_ratio)
+        return original(band, threshold_ratio)
+
+    monkeypatch.setattr(module, "_segment_glyphs", spy)
+    full = _card_with_text("x12596")
+    small = cv2.resize(full, None, fx=0.70, fy=0.70, interpolation=cv2.INTER_AREA)
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+
+    recognizer.recognize(small, small_glyphs=False)
+
+    assert 0.50 not in calls
+    assert calls == [0.30]
+

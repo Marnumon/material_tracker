@@ -56,13 +56,22 @@ def frame_from_image(
         return FrameCells(frame_id=Path(path).stem, cells=[])
     grid = detect_grid_lines(image)
     region = detect_backpack_region(image)
+    height, width = image.shape[:2]
+    partial_crop = False
+    if region is not None:
+        rx1, ry1, rx2, ry2 = region.bbox
+        # 网格区域几乎铺满整张图：截图本身只裁剪了材料区域，没有全屏场景留白。
+        partial_crop = (
+            (rx2 - rx1) >= width * 0.85 and (ry2 - ry1) >= height * 0.85
+        )
     cards = [c for c in detect_cards(image, grid, region) if c.status == CARD_OK]
     cells = []
     for card in cards:
         x1, y1, x2, y2 = card.bbox
         crop = image[y1:y2, x1:x2]
         identity_result = identity.recognize(crop)
-        quantity_result = quantity.recognize(crop)
+        # 局部裁剪截图整体缩小，数量数字需启用小字号阈值；全屏截图禁用。
+        quantity_result = quantity.recognize(crop, small_glyphs=partial_crop)
         cursor_occluded = cursor_occludes_quantity_band(crop)
         occlusion_reasons: list[str] = []
         if card.truncated:
@@ -82,7 +91,9 @@ def frame_from_image(
                 truncation_reason="；".join(occlusion_reasons),
             )
         )
-    return FrameCells(frame_id=Path(path).stem, cells=cells)
+    return FrameCells(
+        frame_id=Path(path).stem, cells=cells, partial_crop=partial_crop
+    )
 
 
 def analyze_round(
@@ -104,7 +115,9 @@ def analyze_round(
     recognizer_qty = quantity if quantity is not None else QuantityRecognizer()
 
     frames = [frame_from_image(path, recognizer_id, recognizer_qty) for path in frame_paths]
-    stacks, offsets = associate(frames)
+    # 局部裁剪截图可能多张分别只拍上下不重叠的行；全屏截图保持原有严格规则。
+    allow_disjoint = bool(frames) and all(frame.partial_crop for frame in frames)
+    stacks, offsets = associate(frames, allow_disjoint=allow_disjoint)
     snapshot = build_snapshot(
         task_id,
         phase,
