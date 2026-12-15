@@ -1352,7 +1352,11 @@ class DesktopApp:
 
         ttk.Label(
             parent,
-            text="Ctrl + Alt + S 截图一次\nCtrl + Alt + Enter 结束截图",
+            text=(
+                "Ctrl + Alt + S 截图一次 · Ctrl + Alt + Enter 结束截图\n"
+                "采集提示：缓慢滚动，相邻两帧重叠一半；每份材料尽量拍到两次，\n"
+                "避免贴在背包顶行/底行，以免数字读不清或缺第二帧比对。"
+            ),
             foreground=COLOR_MUTED,
             justify="left",
         ).grid(row=0, column=0, sticky="w", pady=(0, 4))
