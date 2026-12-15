@@ -3,7 +3,9 @@
 职责：
 - 比较 BEFORE / AFTER 两个库存快照，计算每种材料的数量变化。
 - 增加、减少、净变化分开呈现；只输出 delta != 0 的材料。
-- 保留快照的完整性状态；快照不完整时在结果里标记，不把缺口当成 0。
+- 只有双边都识别到的材料才计算变化；单边缺失一律列为无法比较，绝不把
+  缺失当作 0（截图无法证明某材料真的归零，complete 快照也可能漏检）。
+- 快照不完整时整体不参与差值，不把缺口当成 0。
 """
 
 from __future__ import annotations
@@ -20,8 +22,6 @@ from models.schema import (
     UnmatchedMaterial,
 )
 
-# 快照完整性取值（InventorySnapshot.completeness 用字符串，不用 STATUS_*）。
-_COMPLETE = "complete"
 # 数量低于该值的无法比较项影响可忽略，标低醒目级别。
 _LOW_QUANTITY_MAX = 100
 # 数量突变校验：双边都存在的材料，若前后倍数 >= 该阈值且基数足够大，
@@ -47,7 +47,7 @@ def _severity(present_in: str, quantity: int) -> str:
 def _jump_reason(b: int, a: int) -> str:
     """前后数量突变时返回复核原因，否则返回空串。
 
-    只处理双边都存在的材料（单边缺失归零由 unmatched 逻辑负责）。
+    只处理双边都存在的材料（单边缺失由 unmatched 逻辑负责，不算变化）。
     倍数按 max/min 计算，增长和骤减都覆盖；基数取较小值，避免小额翻倍误报。
     """
     low = min(b, a)
@@ -83,6 +83,10 @@ def compare_snapshots(
     完整性为 incomplete 的快照整体不参与差值——缺口不能被当成 0，
     否则会伪造出材料「减少」的错误结论。needs_review 的快照仍参与比较，
     但结果状态标为 needs_review 提醒人工复核。
+
+    单边缺失（只在一轮识别到）的材料一律列入 unmatched、不计算变化，
+    无论缺失侧标成 complete 还是 needs_review。截图证据无法证明缺失侧
+    真的为 0，且识别成非采集物不影响快照完整性，complete 也可能漏检。
     """
     result = ComparisonResult(task_id=task_id or before.task_id)
     before_ok = before is not None and before.completeness != "incomplete"
@@ -95,53 +99,45 @@ def compare_snapshots(
 
     before_map = _quantity_map(before)
     after_map = _quantity_map(after)
-    # 单边缺失的材料是否真归零，取决于「缺失那一侧」的快照是否可信。
-    # 若缺失侧含待复核格，材料消失可能是识别退化（如亮/雪背景下图标擦边被
-    # 判成非采集物），把缺失当 0 会伪造出巨额减少。此时列入 unmatched 让人
-    # 工复核，不计入增减；缺失侧是 complete 时才按真实 0 处理。
-    before_trustworthy = before.completeness == _COMPLETE
-    after_trustworthy = after.completeness == _COMPLETE
-
+    # 单边缺失一律不计算变化，无论缺失侧标成 complete 还是 needs_review。
+    # 从截图证据无法证明某材料真的归零——数量为 0 的材料不会在背包界面显示
+    # 卡片，「没识别出来」既可能是真用光，也可能是漏检/误判成非采集物。快照
+    # 的 complete 状态不能作为可信依据：识别成 not_material 的格子不触发
+    # needs_review（见 build_snapshot），complete 快照照样可能悄悄丢失真材料。
+    # 把缺失当 0 会伪造出巨额增减，因此统一列入 unmatched，交人工复核/补录。
     for material_id in sorted(set(before_map) | set(after_map)):
         in_before = material_id in before_map
         in_after = material_id in after_map
 
         if in_before and not in_after:
-            if not after_trustworthy:
-                result.unmatched.append(
-                    UnmatchedMaterial(
-                        material_id=material_id,
-                        present_in="before",
-                        quantity=before_map[material_id],
-                        reason=f"AFTER 快照 {after.completeness}，材料缺失可能是识别退化，未当作 0",
-                        severity=_severity("before", before_map[material_id]),
-                    )
+            result.unmatched.append(
+                UnmatchedMaterial(
+                    material_id=material_id,
+                    present_in="before",
+                    quantity=before_map[material_id],
+                    reason="仅采集前识别到，采集后未识别；缺失不等于 0，未计算变化，待复核/补录",
+                    severity=_severity("before", before_map[material_id]),
                 )
-                continue
-            b, a = before_map[material_id], 0
-        elif in_after and not in_before:
-            if not before_trustworthy:
-                result.unmatched.append(
-                    UnmatchedMaterial(
-                        material_id=material_id,
-                        present_in="after",
-                        quantity=after_map[material_id],
-                        reason=f"BEFORE 快照 {before.completeness}，材料缺失可能是识别退化，未当作 0",
-                        severity=_severity("after", after_map[material_id]),
-                    )
+            )
+            continue
+        if in_after and not in_before:
+            result.unmatched.append(
+                UnmatchedMaterial(
+                    material_id=material_id,
+                    present_in="after",
+                    quantity=after_map[material_id],
+                    reason="仅采集后识别到，采集前未识别；缺失不等于 0，未计算变化，待复核/补录",
+                    severity=_severity("after", after_map[material_id]),
                 )
-                continue
-            b, a = 0, after_map[material_id]
-        else:
-            b, a = before_map[material_id], after_map[material_id]
+            )
+            continue
 
+        # 双边都存在才计算 delta 并做突变校验。
+        b, a = before_map[material_id], after_map[material_id]
         delta = a - b
         if delta == 0:
             continue
-        # 双边都存在时才做突变校验；单边缺失归零/新增由 unmatched 逻辑处理。
-        jump_reason = ""
-        if in_before and in_after:
-            jump_reason = _jump_reason(b, a)
+        jump_reason = _jump_reason(b, a)
         result.net.append(
             Difference(
                 material_id=material_id,
@@ -186,8 +182,8 @@ def compare_snapshots(
         reasons.append("快照含待复核项，差值需人工复核")
     if result.unmatched:
         reasons.append(
-            f"{len(result.unmatched)} 种材料仅存于单轮且该轮快照不可信，"
-            "未当作 0，列为无法比较"
+            f"{len(result.unmatched)} 种材料仅在一轮识别到，缺失不等于 0，"
+            "未计算变化，列为无法比较待复核/补录"
         )
     if jumps:
         names = "、".join(d.material_id for d in jumps[:5])

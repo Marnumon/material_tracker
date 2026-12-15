@@ -35,14 +35,15 @@ def test_compare_snapshots_separates_direction() -> None:
 
     result = comparator.compare_snapshots(before, after)
 
-    assert result.completeness == "complete"
-    assert [(d.material_id, d.delta) for d in result.increased] == [
-        ("蜂窝", 30), ("新增", 9)
-    ]
-    assert [(d.material_id, d.delta) for d in result.decreased] == [
-        ("睡铃", -30), ("消失", -7)
-    ]
-    assert max(result.net, key=lambda d: abs(d.delta)).material_id in {"蜂窝", "睡铃"}
+    # 只有双边都识别到的材料才算变化；单边的「消失」「新增」一律不计算。
+    assert [(d.material_id, d.delta) for d in result.increased] == [("蜂窝", 30)]
+    assert [(d.material_id, d.delta) for d in result.decreased] == [("睡铃", -30)]
+    assert {(u.material_id, u.present_in, u.quantity) for u in result.unmatched} == {
+        ("消失", "before", 7), ("新增", "after", 9)
+    }
+    assert max(result.net, key=lambda d: abs(d.delta)).material_id == "睡铃"
+    # 有单边材料即需人工复核，不因两轮都 complete 就标 complete。
+    assert result.completeness == "needs_review"
 
 
 def test_unmatched_when_missing_side_untrustworthy() -> None:
@@ -59,7 +60,7 @@ def test_unmatched_when_missing_side_untrustworthy() -> None:
     assert result.unmatched[0].severity == "high"
     assert all(d.material_id != "雪菇" for d in result.decreased)
     assert [d.delta for d in result.increased] == [30]
-    assert "未当作 0" in result.failure_reason
+    assert "缺失不等于 0" in result.failure_reason
 
 
 def test_unmatched_when_before_side_untrustworthy() -> None:
@@ -88,18 +89,20 @@ def test_unmatched_severity_thresholds() -> None:
     assert _severity("before", 100) == "high"
 
 
-def test_real_zero_kept_when_missing_side_complete() -> None:
-    """缺失侧快照可信时，材料归零是真实变化，仍按 0 计差。"""
+def test_single_side_never_becomes_zero_even_when_missing_side_complete() -> None:
+    """缺失侧即使标 complete，单边材料也不当 0、不算变化（截图无法证明真归零）。"""
     before = _snapshot("t1", "before", {"短木莲": (856, 1)})
     after = _snapshot("t1", "after", {})
 
     result = comparator.compare_snapshots(before, after)
 
-    assert result.unmatched == []
-    assert [(d.material_id, d.before, d.after, d.delta) for d in result.decreased] == [
-        ("短木莲", 856, 0, -856)
+    assert result.decreased == []
+    assert result.net == []
+    assert [(u.material_id, u.present_in, u.quantity) for u in result.unmatched] == [
+        ("短木莲", "before", 856)
     ]
-    assert result.completeness == "complete"
+    assert result.completeness == "needs_review"
+    assert "缺失不等于 0" in result.failure_reason
 
 
 def test_quantity_jump_flagged_even_when_snapshots_complete() -> None:

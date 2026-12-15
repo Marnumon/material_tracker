@@ -94,11 +94,15 @@ def test_main_writes_snapshots_and_comparison(tmp_path, monkeypatch) -> None:
     assert storage.check_schema(before) and storage.check_schema(after)
     assert result["schema_version"] == SCHEMA_VERSION
     assert result["kind"] == "comparison_result"
+    # 只有双边都识别到的材料才算变化；仅在 AFTER 出现的「新增」列为无法比较。
     assert [(d["material_id"], d["delta"]) for d in result["payload"]["increased"]] == [
-        ("蜂窝", 30), ("新增", 9)
+        ("蜂窝", 30)
     ]
     assert [(d["material_id"], d["delta"]) for d in result["payload"]["decreased"]] == [
         ("睡铃", -30)
+    ]
+    assert [(u["material_id"], u["present_in"]) for u in result["payload"]["unmatched"]] == [
+        ("新增", "after")
     ]
 
 
