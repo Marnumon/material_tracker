@@ -1,4 +1,4 @@
-"""洛克王国材料统计器 - 分轮采集入口（阶段 4）。
+"""洛克王国采集物计算器 - 分轮采集入口（阶段 4）。
 
 用法（从项目根目录运行）：
     python main.py --phase before              开启新任务并采集 BEFORE
@@ -29,7 +29,7 @@ from modules import capture
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """解析命令行参数。"""
-    parser = argparse.ArgumentParser(description="洛克王国材料统计器 - 分轮采集")
+    parser = argparse.ArgumentParser(description="洛克王国采集物计算器 - 分轮采集")
     parser.add_argument(
         "--phase",
         required=True,
@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[main] 参数错误：{exc}")
         return 2
 
-    print(f"洛克王国材料统计器 - {args.phase.upper()} 采集")
+    print(f"洛克王国采集物计算器 - {args.phase.upper()} 采集")
     print(f"  任务：{task_id}")
     print(f"  本轮目录：{directory}")
     print("  热键：Ctrl+Alt+S 截图 / Ctrl+Alt+Enter 结束本轮并退出 / Ctrl+C 提前退出")

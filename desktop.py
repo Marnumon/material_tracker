@@ -1,4 +1,4 @@
-"""材料统计器桌面入口：任务面板（主页）+ 材料差异看板（详情页）。
+"""采集物计算器桌面入口：任务面板（主页）+ 材料差异看板（详情页）。
 
 主页以任务列表为中心：任务名 / 状态 / 变化 / 开始时间 / 描述，
 可查看、新建、删除任务。状态只有「完成」和「进行中」两态：
@@ -99,7 +99,7 @@ HOME_BUTTON_PAD_Y = 8  # 主页按钮栏上下留白
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="材料统计器桌面看板")
+    parser = argparse.ArgumentParser(description="采集物计算器桌面看板")
     parser.add_argument(
         "--check",
         action="store_true",
@@ -810,7 +810,10 @@ def category_net_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def format_category_summary(totals: dict[str, int]) -> str:
-    """生成「[矿] X - [花] Y」文本，数量用 format_count 千分位格式，含正负号。"""
+    """生成「[花] X - [矿] Y」文本，数量用 format_count 千分位格式，含正负号。
+
+    花在前、矿在后，与材料列表的排列顺序一致。
+    """
     def signed(value: int) -> str:
         if value > 0:
             return "+ " + format_count(value)
@@ -818,7 +821,7 @@ def format_category_summary(totals: dict[str, int]) -> str:
             return "-" + format_count(abs(value))
         return "0"
 
-    return f"[矿] {signed(_int(totals.get('ore', 0)))} - [花] {signed(_int(totals.get('flower', 0)))}"
+    return f"[花] {signed(_int(totals.get('flower', 0)))} - [矿] {signed(_int(totals.get('ore', 0)))}"
 
 
 def row_color(row: dict[str, Any]) -> str:
@@ -1161,7 +1164,7 @@ class DesktopApp:
         self.tk = tk
         self.ttk = ttk
         self.root = tk.Tk()
-        self.root.title("材料统计器")
+        self.root.title("采集物计算器")
         # 默认即最小尺寸，用户可自行拉大窗口。
         self.root.geometry("820x560")
         self.root.minsize(820, 560)

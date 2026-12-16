@@ -63,12 +63,12 @@ def test_empty_rows_returns_zero_totals() -> None:
 
 
 def test_format_category_summary_uses_thousands_separator_and_sign() -> None:
-    assert desktop.format_category_summary({"ore": 1000, "flower": 2000}) == "[矿] + 1,000 - [花] + 2,000"
-    assert desktop.format_category_summary({"ore": -500, "flower": 1200000}) == "[矿] -500 - [花] + 1,200,000"
-    assert desktop.format_category_summary({"ore": 0, "flower": 0}) == "[矿] 0 - [花] 0"
+    assert desktop.format_category_summary({"ore": 1000, "flower": 2000}) == "[花] + 2,000 - [矿] + 1,000"
+    assert desktop.format_category_summary({"ore": -500, "flower": 1200000}) == "[花] + 1,200,000 - [矿] -500"
+    assert desktop.format_category_summary({"ore": 0, "flower": 0}) == "[花] 0 - [矿] 0"
 
 
 def test_summary_splits_by_material_id_not_display_name() -> None:
     # 即便显示名被改（如「矿石A」），只要 material_id 在矿集合内就仍归矿。
     rows = [_changed("黑晶琉璃", 70), _changed("某改名花", 30)]
-    assert desktop.format_category_summary(desktop.category_net_totals(rows)) == "[矿] + 70 - [花] + 30"
+    assert desktop.format_category_summary(desktop.category_net_totals(rows)) == "[花] + 30 - [矿] + 70"
