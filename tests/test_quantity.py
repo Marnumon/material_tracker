@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
 
 from models.schema import STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_OK
 from recognition.quantity import (
@@ -328,3 +329,117 @@ def test_candidate_quality_prefers_prefix_and_weakest_digit():
     assert good > stray
     assert good > no_prefix
     assert more > fewer  # 单字分相同时数字更多（少漏一位）优先
+
+
+def test_candidate_quality_prefers_decisive_threshold_over_near_tie():
+    """某档最高分略高但某一位几乎并列时，应让位给每位都清晰的一档。"""
+    from recognition.quantity import GlyphMatch, QuantityRecognizer
+
+    quality = QuantityRecognizer._candidate_quality
+
+    def matches(items: list[tuple[str, float, float]]) -> list[GlyphMatch]:
+        return [
+            GlyphMatch(char, score, index * 10, margin)
+            for index, (char, score, margin) in enumerate(items)
+        ]
+
+    # 低阈值：x 后第 1 位 2 与 1 仅差 0.002（误读成 1），但最低单字分略高。
+    near_tie = quality(
+        matches(
+            [
+                ("x", 0.674, 0.369),
+                ("1", 0.458, 0.002),
+                ("1", 0.775, 0.484),
+                ("6", 0.509, 0.198),
+            ]
+        )
+    )
+    # 中阈值：x216，三位数字的分辨余量都明显（最弱 0.087）。
+    decisive = quality(
+        matches(
+            [
+                ("x", 0.714, 0.397),
+                ("2", 0.566, 0.170),
+                ("1", 0.783, 0.489),
+                ("6", 0.453, 0.087),
+            ]
+        )
+    )
+    # 高阈值：末位 6 被读成 5（余量仅 0.039），不应仅因均分高而胜出。
+    high = quality(
+        matches(
+            [
+                ("x", 0.748, 0.552),
+                ("2", 0.646, 0.250),
+                ("1", 0.841, 0.614),
+                ("5", 0.453, 0.039),
+            ]
+        )
+    )
+
+    assert decisive > near_tie
+    assert decisive > high
+
+
+def test_selection_margin_measures_ambiguity_against_same_topology():
+    """分辨余量按同孔洞拓扑竞争字形计算，拓扑纠正过的 6 不算歧义。"""
+    from recognition.quantity import _selection_margin
+
+    solid = _solid_block(12, 10)
+    loop = _loop_block(12, 10)
+    loop[2, :] = 255
+
+    near_tie = _selection_margin(
+        [("1", 0.458, solid), ("2", 0.456, solid), ("7", 0.30, solid)],
+        solid,
+        "1",
+        0.458,
+    )
+    clear = _selection_margin(
+        [("2", 0.566, solid), ("7", 0.396, solid), ("1", 0.382, solid)],
+        solid,
+        "2",
+        0.566,
+    )
+    # 5 分数略高但无孔洞、与字形拓扑不符；6 的竞争者是同拓扑的 0，余量 0.087。
+    topology_resolved = _selection_margin(
+        [("5", 0.457, solid), ("6", 0.453, loop), ("0", 0.366, loop)],
+        loop,
+        "6",
+        0.453,
+    )
+
+    assert near_tie == pytest.approx(0.002)
+    assert clear == pytest.approx(0.17)
+    assert topology_resolved == pytest.approx(0.087)
+
+
+def test_recognize_prefers_clear_threshold_over_ambiguous_higher_score(monkeypatch):
+    """复现 x216 误读 x116：低阈值最高分略高但 2/1 并列，应选中阈值读对 216。"""
+    import recognition.quantity as module
+    from recognition.quantity import GlyphMatch
+
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+    glyphs = [(0, 0, 4, 4, np.zeros((4, 4), dtype=np.uint8)) for _ in range(4)]
+    monkeypatch.setattr(module, "_segment_glyphs", lambda band, threshold_ratio=0.30: glyphs)
+
+    candidates = [
+        [("x", 0.674, 0.369), ("1", 0.458, 0.002), ("1", 0.775, 0.484), ("6", 0.509, 0.198)],
+        [("x", 0.714, 0.397), ("2", 0.566, 0.170), ("1", 0.783, 0.489), ("6", 0.453, 0.087)],
+        [("x", 0.748, 0.552), ("2", 0.646, 0.250), ("1", 0.841, 0.614), ("5", 0.453, 0.039)],
+    ]
+    calls = iter(candidates)
+
+    def fake_match(_glyphs):
+        return [
+            GlyphMatch(char, score, index * 10, margin)
+            for index, (char, score, margin) in enumerate(next(calls))
+        ]
+
+    monkeypatch.setattr(recognizer, "_match_glyphs", fake_match)
+
+    result = recognizer.recognize(_card_with_text("x216"))
+
+    assert result.status == STATUS_OK
+    assert result.quantity == 216
+    assert result.raw_text == "x216"

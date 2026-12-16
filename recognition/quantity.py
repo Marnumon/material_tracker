@@ -39,7 +39,8 @@ _THRESHOLD_RATIO = 0.30
 # 2/6 等字形被糊成 1/5；而全屏截图（数字约 19px，但更锐利/个别底边
 # 略被裁）维持 0.30 才稳定。单看字形高度无法区分这两类（两者都低于
 # 模板 30px 的 0.8 倍），因此改为对每张卡尝试多档相对阈值，按字形与
-# 模板的匹配质量（最弱单字优先）连续选最可信的一档，不再用整帧布尔开关。
+# 模板的匹配质量（最弱字形的分辨余量优先）连续选最可信的一档，不再
+# 用整帧布尔开关。
 _THRESHOLD_CANDIDATES = (0.30, 0.40, 0.50)
 _THRESHOLD_RATIO_SMALL = 0.50
 # 字符连通域的相对筛选条件。
@@ -86,6 +87,9 @@ class GlyphMatch:
     char: str
     score: float
     x: int
+    # 最佳字符相对最强同拓扑竞争字形的分差（越小越接近并列，
+    # 说明该档阈值下这个字形的边界不清晰，读数不可靠）。
+    margin: float = 0.0
 
 
 def render_glyph_templates(
@@ -170,6 +174,30 @@ def _resolve_glyph_choice(
         return best_char, best_score
     char, score, _ = max(consistent, key=lambda item: item[1])
     return char, score
+
+
+def _selection_margin(
+    scored: list[tuple[str, float, np.ndarray]],
+    glyph: np.ndarray,
+    chosen_char: str,
+    chosen_score: float,
+) -> float:
+    """最佳字符相对最强同拓扑竞争字形的分差（越小越接近并列）。
+
+    只与孔洞拓扑一致的字符比较：5/6 等形状相近但拓扑不同的对手已由
+    ``_resolve_glyph_choice`` 的拓扑规则处理，不应把正确的拓扑纠正当成
+    歧义；而同拓扑的近似并列（如 2 与 1 的分差 0.002）说明这一档阈值把
+    字形二值化坏了，不能只凭最高分选中它。
+    """
+    glyph_holes = _enclosed_hole_count(glyph)
+    rivals = [
+        score
+        for char, score, template in scored
+        if char != chosen_char and _enclosed_hole_count(template) == glyph_holes
+    ]
+    if not rivals:
+        return max(0.0, float(chosen_score))
+    return max(0.0, float(chosen_score) - max(rivals))
 
 
 def _quantity_band(card_image: np.ndarray) -> np.ndarray:
@@ -335,15 +363,19 @@ class QuantityRecognizer:
                 score = float(cv2.matchTemplate(glyph, scaled, cv2.TM_CCOEFF_NORMED)[0, 0])
                 scored.append((char, score, scaled))
             best_char, best_score = _resolve_glyph_choice(scored, glyph)
-            matches.append(GlyphMatch(best_char, best_score, x))
+            margin = _selection_margin(scored, glyph, best_char, best_score)
+            matches.append(GlyphMatch(best_char, best_score, x, margin))
         return matches
 
     @staticmethod
     def _candidate_quality(matches: list[GlyphMatch]) -> tuple:
-        """候选阈值的质量键：前缀/最弱单字优先，其次均分与解析干净度。
+        """候选阈值的质量键：前缀完整优先，其次最弱字形分辨余量。
 
-        取最低单字分而不是均分，是为了避免多数高分数字掩盖某一个被
-        阈值糊坏/切碎的数字（例如 2 被读成 1 时该单字分接近随机）。
+        余量 = 最佳字符分数 - 最强同拓扑竞争字符分数。取最小值，是为了
+        避免某个数字在最接近并列的阈值下被误读（例如 2 与 1 只差 0.002
+        时读成 1），却因其他数字分数略高而被选中；绝对单字分作为次级，
+        再比较均分、无杂字与数字个数。余量都相同的旧构造（默认 0）会
+        自然回退到按最弱单字分排序。
         """
         _, prefix, digits, stray = _split_matches(matches)
         has_prefix = 1 if prefix is not None else 0
@@ -351,10 +383,12 @@ class QuantityRecognizer:
             scores = [match.score for match in digits]
             min_score = min(scores)
             mean_score = sum(scores) / len(scores)
+            min_margin = min(match.margin for match in digits)
         else:
             min_score = -1e6
             mean_score = -1e6
-        return (has_prefix, min_score, mean_score, -len(stray), len(digits))
+            min_margin = -1e6
+        return (has_prefix, min_margin, min_score, mean_score, -len(stray), len(digits))
 
     def recognize(self, card_image: np.ndarray) -> QuantityResult:
         """识别一张卡片的数量；失败时保留状态与原因。
