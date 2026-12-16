@@ -1,7 +1,7 @@
 """阶段4跨截图关联测试：全部用合成观察对象，不依赖真实截图。"""
 
 from models.schema import IdentityResult, QuantityResult, STATUS_OK
-from inventory import CellObservation, FrameCells, associate, estimate_row_offset
+from inventory import CellObservation, FrameCells, FrameLayout, associate, estimate_row_offset
 
 
 def _obs(
@@ -235,3 +235,171 @@ def test_allow_disjoint_still_rejects_shared_material_without_votes() -> None:
     assert offsets == [0, None]
     assert len(stacks) == 3
     assert {stack.identity.material_id for stack in stacks} == {"蜂窝", "海藻", "幽影石"}
+
+
+def _partial_obs(row: int, col: int, qty: int, oid: str = "") -> CellObservation:
+    """仅数量条可见、身份待完整帧覆盖的部分观察。"""
+    from models.schema import STATUS_NEEDS_REVIEW
+    from inventory.association import CellObservation
+
+    return CellObservation(
+        row=row,
+        col=col,
+        identity=IdentityResult(
+            material_id=None,
+            status=STATUS_NEEDS_REVIEW,
+            failure_reason="卡片图标区被界面截断，仅数量条可见",
+        ),
+        quantity=QuantityResult(
+            quantity=qty, status=STATUS_OK, confidence=0.9, raw_text=f"x{qty}"
+        ),
+        observation_id=oid,
+        truncation_reason="仅数量条可见（图标区被界面截断）",
+        partial=True,
+    )
+
+
+def _layout(
+    columns=(0, 1, 2),
+    card_width=156.0,
+    col_period=181.0,
+    row_period=181.0,
+    image_width=2400,
+):
+    from inventory import FrameLayout
+
+    return FrameLayout(
+        columns=tuple(columns),
+        card_width=card_width,
+        card_height=176.0,
+        col_period=col_period,
+        row_period=row_period,
+        image_width=image_width,
+        image_height=1080,
+    )
+
+
+def test_partial_observation_votes_and_identity_resolved_by_full_frame() -> None:
+    """仅数量条可见的残行参与对齐投票，身份由完整帧覆盖并留下取代说明。"""
+    full = FrameCells(
+        "full",
+        [
+            _obs(0, 0, "蜂窝", 100, "full-r0c0"),
+            _obs(0, 1, "睡铃", 200, "full-r0c1"),
+            _obs(0, 2, "海藻", 300, "full-r0c2"),
+            _obs(0, 3, "石耳", 400, "full-r0c3"),
+        ],
+        layout=_layout(columns=(0, 1, 2, 3)),
+    )
+    partial = FrameCells(
+        "partial",
+        [
+            _partial_obs(1, 0, 100, "partial-r1c0"),
+            _partial_obs(1, 1, 200, "partial-r1c1"),
+            _partial_obs(1, 2, 300, "partial-r1c2"),
+        ],
+        layout=_layout(),
+    )
+
+    stacks, offsets = associate([full, partial])
+
+    assert offsets == [0, -1]
+    assert len(stacks) == 4
+    merged = [stack for stack in stacks if stack.col == 2][0]
+    assert merged.identity.material_id == "海藻"
+    assert merged.identity.status == STATUS_OK
+    assert merged.quantity.quantity == 300
+    assert merged.link_status == "ok"
+    assert merged.failure_reason == ""
+    assert "局部观察" in merged.resolution_note
+    assert "已由完整帧证据取代" in merged.resolution_note
+
+
+def test_partial_only_observation_not_emitted_without_full_evidence() -> None:
+    """没有完整帧覆盖的部分观察不猜测身份，也不作为待复核材料混入快照。"""
+    frame = FrameCells(
+        "only",
+        [_partial_obs(0, 0, 42, "only-r0c0")],
+        layout=_layout(columns=(0,)),
+    )
+
+    stacks, offsets = associate([frame])
+
+    assert offsets == [0]
+    assert stacks == []
+
+
+def test_frames_compatible_requires_isomorphic_layout() -> None:
+    """无交集帧追加要求列集合、卡片尺度比例与图宽同量级。"""
+    from inventory.association import _frames_compatible
+
+    base = FrameCells("a", [_obs(0, 0, "蜂窝", 1)], layout=_layout())
+    same = FrameCells("b", [_obs(0, 0, "海藻", 2)], layout=_layout())
+    # 可见列数不同 / 列集合不同
+    fewer_cols = FrameCells("c", [_obs(0, 0, "海藻", 2)], layout=_layout(columns=(0, 1)))
+    shifted_cols = FrameCells(
+        "d", [_obs(0, 0, "海藻", 2)], layout=_layout(columns=(1, 2, 3))
+    )
+    # 卡片宽差 26% > 15%
+    wider_cards = FrameCells(
+        "e", [_obs(0, 0, "海藻", 2)], layout=_layout(card_width=200.0)
+    )
+    # 周期/卡片宽 比例：220/156=1.41 vs 181/156=1.16，差 18% > 15%
+    tight_period = FrameCells(
+        "f",
+        [_obs(0, 0, "海藻", 2)],
+        layout=_layout(col_period=220.0),
+    )
+    # 图宽差 50% > 8%
+    other_width = FrameCells(
+        "g", [_obs(0, 0, "海藻", 2)], layout=_layout(image_width=1200)
+    )
+
+    assert _frames_compatible(base, same) is True
+    assert _frames_compatible(base, fewer_cols) is False
+    assert _frames_compatible(base, shifted_cols) is False
+    assert _frames_compatible(base, wider_cards) is False
+    assert _frames_compatible(base, tight_period) is False
+    assert _frames_compatible(base, other_width) is False
+
+    # 没有布局签名的旧调用退回按可见列集合判断。
+    legacy_a = FrameCells("la", [_obs(0, 0, "蜂窝", 1), _obs(0, 1, "睡铃", 2)])
+    legacy_b = FrameCells("lb", [_obs(0, 0, "海藻", 3), _obs(0, 1, "幽影石", 4)])
+    legacy_diff = FrameCells("lc", [_obs(0, 0, "海藻", 3)])
+    assert _frames_compatible(legacy_a, legacy_b) is True
+    assert _frames_compatible(legacy_a, legacy_diff) is False
+
+
+def test_associate_rejects_disjoint_frame_with_incompatible_layout() -> None:
+    """无共同材料但网格结构不同构（手机横屏 vs 局部裁剪）时不追加，标为未解析。"""
+    a = FrameCells(
+        "a", [_obs(0, 0, "蜂窝", 100)], layout=_layout(columns=(0, 1, 2))
+    )
+    b = FrameCells(
+        "b", [_obs(0, 0, "海藻", 300)], layout=_layout(columns=(0, 1))
+    )
+
+    stacks, offsets = associate([a, b], allow_disjoint=True)
+
+    assert offsets == [0, None]
+    assert len(stacks) == 1
+    assert {stack.identity.material_id for stack in stacks} == {"蜂窝"}
+
+
+def test_disjoint_frame_resolution_note_marks_independent_block() -> None:
+    """独立追加的帧在堆叠格上明确标注行号只是顺序拼接。"""
+    a = FrameCells(
+        "a", [_obs(0, 0, "蜂窝", 100)], layout=_layout(columns=(0,))
+    )
+    b = FrameCells(
+        "b", [_obs(0, 0, "海藻", 300)], layout=_layout(columns=(0,))
+    )
+
+    stacks, offsets = associate([a, b], allow_disjoint=True)
+
+    assert offsets == [0, 1]
+    appended = [stack for stack in stacks if stack.identity.material_id == "海藻"][0]
+    assert appended.row == 1
+    assert "帧 b" in appended.resolution_note
+    assert "独立行块" in appended.resolution_note
+    assert "行号仅顺序拼接" in appended.resolution_note

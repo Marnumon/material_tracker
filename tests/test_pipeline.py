@@ -177,11 +177,11 @@ def test_frame_from_image_keeps_truncated_flag(monkeypatch) -> None:
     """检测层的残缺标记必须传到关联层，否则无法自动消解。"""
 
     class _Identity:
-        def recognize(self, crop, partial_crop=None):
+        def recognize(self, crop, card_width=None):
             return IdentityResult(material_id="海神花", status=STATUS_OK, confidence=0.9)
 
     class _Quantity:
-        def recognize(self, crop, small_glyphs=None):
+        def recognize(self, crop):
             return QuantityResult(quantity=514, status=STATUS_OK, confidence=0.8)
 
     card = CardCandidate(
@@ -206,11 +206,11 @@ def test_frame_from_image_marks_cursor_occluded_card(monkeypatch) -> None:
     """鼠标遮挡也要进入不可靠观察标记，才能被完整帧证据取代。"""
 
     class _Identity:
-        def recognize(self, crop, partial_crop=None):
+        def recognize(self, crop, card_width=None):
             return IdentityResult(material_id="彩玉花", status=STATUS_OK, confidence=0.9)
 
     class _Quantity:
-        def recognize(self, crop, small_glyphs=None):
+        def recognize(self, crop):
             return QuantityResult(quantity=41, status=STATUS_OK, confidence=0.6)
 
     card = CardCandidate((0, 0, 80, 120), 0, 0, 1.0, CARD_OK, True)
@@ -293,16 +293,31 @@ def test_analyze_round_allows_disjoint_frames_when_all_partial(monkeypatch) -> N
     assert result.snapshot.completeness == "complete"
 
 
-def test_analyze_round_keeps_strict_association_for_fullscreen_frames(monkeypatch) -> None:
-    """只要有一帧不是局部裁剪（全屏截图），就保持原有严格关联规则。"""
-    from inventory import FrameCells
+def test_analyze_round_keeps_disjoint_rejected_for_incompatible_layout(monkeypatch) -> None:
+    """网格结构不同构（列集合不同）时，无交集帧不能顺序拼成独立行块。"""
+    from inventory import FrameCells, FrameLayout
+
+    def layout(columns):
+        return FrameLayout(
+            columns=columns,
+            card_width=156.0,
+            card_height=176.0,
+            col_period=181.0,
+            row_period=181.0,
+            image_width=2400,
+            image_height=1080,
+        )
 
     frames = {
         "a.png": FrameCells(
-            "a", [_round_cell(0, 0, "蜂窝", 100)], partial_crop=False
+            "a",
+            [_round_cell(0, 0, "蜂窝", 100)],
+            layout=layout((0, 1)),
         ),
         "b.png": FrameCells(
-            "b", [_round_cell(0, 0, "海藻", 300)], partial_crop=True
+            "b",
+            [_round_cell(0, 0, "海藻", 300)],
+            layout=layout((0, 1, 2)),
         ),
     }
     monkeypatch.setattr(
@@ -316,37 +331,155 @@ def test_analyze_round_keeps_strict_association_for_fullscreen_frames(monkeypatc
     assert set(result.snapshot.materials) == {"蜂窝"}
 
 
-def test_frame_from_image_passes_partial_crop_to_recognizers(monkeypatch) -> None:
-    """局部裁剪标记必须传给身份与数量：前者按局部尺度搜索，后者启用小字号阈值。"""
-    from types import SimpleNamespace
+def test_analyze_round_appends_disjoint_frame_when_layout_isomorphic(monkeypatch) -> None:
+    """结构同构且无共同材料的两帧按顺序追加为独立行块，不丢观察。"""
+    from inventory import FrameCells, FrameLayout
 
-    received: list[tuple[str, bool]] = []
+    def layout(columns, width=156.0):
+        return FrameLayout(
+            columns=columns,
+            card_width=width,
+            card_height=176.0,
+            col_period=181.0,
+            row_period=181.0,
+            image_width=2400,
+            image_height=1080,
+        )
+
+    frames = {
+        "a.png": FrameCells(
+            "a",
+            [_round_cell(0, 0, "蜂窝", 100), _round_cell(1, 0, "睡铃", 200)],
+            layout=layout((0, 1)),
+        ),
+        "b.png": FrameCells(
+            "b",
+            [_round_cell(0, 0, "海藻", 300), _round_cell(1, 0, "幽影石", 400)],
+            layout=layout((0, 1)),
+        ),
+    }
+    monkeypatch.setattr(
+        pipeline, "frame_from_image", lambda path, identity, quantity: frames[path]
+    )
+
+    result = pipeline.analyze_round(["a.png", "b.png"], "t1", "before", object(), object())
+
+    assert result.offsets == [0, 2]
+    assert result.stack_count == 4
+    assert set(result.snapshot.materials) == {"蜂窝", "睡铃", "海藻", "幽影石"}
+    notes = result.snapshot.resolution_notes
+    assert any("帧 b" in note and "独立行块" in note for note in notes)
+
+
+def test_frame_from_image_marks_partial_observation_only_in_known_columns(monkeypatch) -> None:
+    """仅数量条可见且位于有效材料列的残卡保留为部分观察；列外/读数不完整则跳过。"""
+    from models.schema import STATUS_NEEDS_REVIEW as QTY_REVIEW
+
+    identity_calls: list[tuple[tuple[int, ...], float | None]] = []
 
     class _Identity:
-        def recognize(self, crop, partial_crop=None):
-            received.append(("identity", partial_crop))
+        def recognize(self, crop, card_width=None):
+            identity_calls.append((tuple(crop.shape), card_width))
             return IdentityResult(material_id="海神花", status=STATUS_OK, confidence=0.9)
 
-    class _Quantity:
-        def recognize(self, crop, small_glyphs=None):
-            received.append(("quantity", small_glyphs))
-            return QuantityResult(quantity=514, status=STATUS_OK, confidence=0.8)
+    quantities = {"mode": "ok"}
 
-    card = CardCandidate((0, 0, 80, 120), 0, 0, 1.0, CARD_OK, True)
+    class _Quantity:
+        def recognize(self, crop):
+            if quantities["mode"] == "ok":
+                return QuantityResult(
+                    quantity=514, status=STATUS_OK, confidence=0.8, raw_text="x514"
+                )
+            if quantities["mode"] == "review":
+                return QuantityResult(
+                    quantity=514,
+                    status=QTY_REVIEW,
+                    confidence=0.5,
+                    raw_text="x514",
+                )
+            return QuantityResult(
+                quantity=514, status=STATUS_OK, confidence=0.8, raw_text="514"
+            )
+
+    ok_card = CardCandidate((0, 0, 80, 120), 3, 2, 1.0, CARD_OK, True)
+    partial_card = CardCandidate((0, 10, 80, 120), 4, 2, 1.0, "truncated", True)
+
     monkeypatch.setattr(
         pipeline, "read_image", lambda path: np.zeros((200, 200, 3), dtype=np.uint8)
     )
     monkeypatch.setattr(pipeline, "detect_grid_lines", lambda image: None)
-    monkeypatch.setattr(pipeline, "detect_cards", lambda image, grid, region: [card])
+    monkeypatch.setattr(pipeline, "detect_backpack_region", lambda image: None)
     monkeypatch.setattr(pipeline, "cursor_occludes_quantity_band", lambda crop: False)
 
-    for bbox, expected in (((0, 0, 200, 200), True), ((20, 30, 150, 160), False)):
-        received.clear()
+    monkeypatch.setattr(
+        pipeline, "detect_cards", lambda image, grid, region: [ok_card, partial_card]
+    )
+    frame = pipeline.frame_from_image("fake.png", _Identity(), _Quantity())
+
+    assert [cell.row for cell in frame.cells] == [0, 1]
+    assert [cell.col for cell in frame.cells] == [0, 0]
+    assert frame.cells[0].partial is False
+    assert frame.cells[0].identity.material_id == "海神花"
+    partial = frame.cells[1]
+    assert partial.partial is True
+    assert partial.identity.status == STATUS_NEEDS_REVIEW
+    assert partial.identity.material_id is None
+    assert "仅数量条可见" in partial.truncation_reason
+    assert partial.quantity.quantity == 514
+    # 卡片宽度按同帧 ok 卡片中位宽度传给身份识别。
+    assert all(width == 80.0 for _, width in identity_calls)
+
+    # 部分观察不在同帧 ok 卡片覆盖的列里时（左侧导航栏假卡）应跳过。
+    quantities["mode"] = "ok"
+    outside = CardCandidate((0, 10, 80, 120), 4, 0, 1.0, "truncated", True)
+    monkeypatch.setattr(
+        pipeline, "detect_cards", lambda image, grid, region: [ok_card, outside]
+    )
+    frame = pipeline.frame_from_image("fake.png", _Identity(), _Quantity())
+    assert [cell.identity.material_id for cell in frame.cells] == ["海神花"]
+
+    # 数量结果待复核或没有 x 前缀时不能当作部分观察证据。
+    for mode in ("review", "no_prefix"):
+        quantities["mode"] = mode
         monkeypatch.setattr(
-            pipeline,
-            "detect_backpack_region",
-            lambda image, bbox=bbox: SimpleNamespace(bbox=bbox),
+            pipeline, "detect_cards", lambda image, grid, region: [ok_card, partial_card]
         )
         frame = pipeline.frame_from_image("fake.png", _Identity(), _Quantity())
-        assert frame.partial_crop is expected
-        assert received == [("identity", expected), ("quantity", expected)]
+        assert [cell.partial for cell in frame.cells] == [False]
+
+
+def test_frame_from_image_passes_median_card_width_and_normalizes_grid(monkeypatch) -> None:
+    """身份识别收到同帧卡片中位宽度；行列与列集合按有效观察归零对齐。"""
+    seen_widths: list[float | None] = []
+
+    class _Identity:
+        def recognize(self, crop, card_width=None):
+            seen_widths.append(card_width)
+            return IdentityResult(material_id="海神花", status=STATUS_OK, confidence=0.9)
+
+    class _Quantity:
+        def recognize(self, crop):
+            return QuantityResult(quantity=514, status=STATUS_OK, confidence=0.8)
+
+    cards = [
+        CardCandidate((0, 0, 80, 120), 3, 2, 1.0, CARD_OK, True),
+        CardCandidate((0, 0, 100, 120), 3, 3, 1.0, CARD_OK, True),
+        CardCandidate((0, 0, 120, 120), 4, 2, 1.0, CARD_OK, True),
+    ]
+    monkeypatch.setattr(
+        pipeline, "read_image", lambda path: np.zeros((200, 200, 3), dtype=np.uint8)
+    )
+    monkeypatch.setattr(pipeline, "detect_grid_lines", lambda image: None)
+    monkeypatch.setattr(pipeline, "detect_backpack_region", lambda image: None)
+    monkeypatch.setattr(pipeline, "detect_cards", lambda image, grid, region: cards)
+    monkeypatch.setattr(pipeline, "cursor_occludes_quantity_band", lambda crop: False)
+
+    frame = pipeline.frame_from_image("fake.png", _Identity(), _Quantity())
+
+    assert seen_widths == [100.0, 100.0, 100.0]
+    assert [(cell.row, cell.col) for cell in frame.cells] == [(0, 0), (0, 1), (1, 0)]
+    assert frame.cells[0].observation_id == "fake-r0c0"
+    assert frame.layout is not None
+    assert frame.layout.columns == (0, 1)
+    assert frame.layout.card_width == 100.0
+    assert frame.layout.image_width == 200

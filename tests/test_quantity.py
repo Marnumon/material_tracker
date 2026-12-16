@@ -240,8 +240,29 @@ def test_hole_tie_break_noop_when_best_already_matches_topology():
     assert score == 0.70
 
 
-def test_preview_small_card_uses_thinner_segmentation_threshold(monkeypatch):
-    """局部截图小字号笔画偏粗：小字号上下文应改用更高阈值并仍读对数量。"""
+def test_recognize_tries_threshold_candidates_and_keeps_best(monkeypatch):
+    """数量识别对每张卡尝试多档阈值分割，按匹配质量选最优，不再靠整帧开关。"""
+    import recognition.quantity as module
+
+    calls: list[float] = []
+    original = module._segment_glyphs
+
+    def spy(band, threshold_ratio=0.30):
+        calls.append(threshold_ratio)
+        return original(band, threshold_ratio)
+
+    monkeypatch.setattr(module, "_segment_glyphs", spy)
+    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+
+    result = recognizer.recognize(_card_with_text("x12596"))
+
+    assert result.status == STATUS_OK
+    assert result.quantity == 12596
+    assert calls == list(module._THRESHOLD_CANDIDATES)
+
+
+def test_small_card_threshold_is_selected_per_card(monkeypatch):
+    """小字号卡片同样逐档尝试，能在高阈值档读对而不影响其他卡片。"""
     import recognition.quantity as module
 
     calls: list[float] = []
@@ -256,52 +277,54 @@ def test_preview_small_card_uses_thinner_segmentation_threshold(monkeypatch):
     small = cv2.resize(full, None, fx=0.70, fy=0.70, interpolation=cv2.INTER_AREA)
     recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
 
-    result = recognizer.recognize(small, small_glyphs=True)
+    result = recognizer.recognize(small)
 
     assert result.status == STATUS_OK
     assert result.quantity == 12596
+    assert calls == list(module._THRESHOLD_CANDIDATES)
     assert 0.50 in calls
 
 
-def test_full_size_card_keeps_default_segmentation_threshold(monkeypatch):
-    """正常字号不触发小字号分支，阈值保持 0.30。"""
+def test_skips_empty_threshold_candidate_and_still_recognizes(monkeypatch):
+    """某档阈值分割不出字形时跳过该候选，仍由其他档产出结果。"""
     import recognition.quantity as module
 
-    calls: list[float] = []
     original = module._segment_glyphs
 
     def spy(band, threshold_ratio=0.30):
-        calls.append(threshold_ratio)
+        if threshold_ratio == 0.30:
+            return []
         return original(band, threshold_ratio)
 
     monkeypatch.setattr(module, "_segment_glyphs", spy)
     recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
 
-    result = recognizer.recognize(_card_with_text("x12596"), small_glyphs=False)
+    result = recognizer.recognize(_card_with_text("x12596"))
 
     assert result.status == STATUS_OK
     assert result.quantity == 12596
-    assert calls == [0.30]
 
 
-def test_fullscreen_context_disables_small_glyph_threshold(monkeypatch):
-    """全屏截图个别卡片框截断使字形变矮，也不应改用小字号阈值。"""
-    import recognition.quantity as module
+def test_candidate_quality_prefers_prefix_and_weakest_digit():
+    """候选质量键：前缀完整优先，其次最弱单字分、均分、无杂字与数字个数。"""
+    from recognition.quantity import GlyphMatch, QuantityRecognizer
 
-    calls: list[float] = []
-    original = module._segment_glyphs
+    quality = QuantityRecognizer._candidate_quality
 
-    def spy(band, threshold_ratio=0.30):
-        calls.append(threshold_ratio)
-        return original(band, threshold_ratio)
+    def matches(chars: str, scores: list[float]) -> list[GlyphMatch]:
+        return [
+            GlyphMatch(char, score, index * 10)
+            for index, (char, score) in enumerate(zip(chars, scores))
+        ]
 
-    monkeypatch.setattr(module, "_segment_glyphs", spy)
-    full = _card_with_text("x12596")
-    small = cv2.resize(full, None, fx=0.70, fy=0.70, interpolation=cv2.INTER_AREA)
-    recognizer = QuantityRecognizer(glyph_templates=_templates(), band_ratio=0.6)
+    good = quality(matches("x21", [0.70, 0.45, 0.50]))
+    weak_min = quality(matches("x21", [0.70, 0.20, 0.50]))
+    stray = quality(matches("x2x1", [0.70, 0.45, 0.50, 0.50]))
+    no_prefix = quality(matches("21", [0.70, 0.50, 0.50]))
+    fewer = quality(matches("x2", [0.70, 0.50]))
+    more = quality(matches("x21", [0.70, 0.50, 0.50]))
 
-    recognizer.recognize(small, small_glyphs=False)
-
-    assert 0.50 not in calls
-    assert calls == [0.30]
-
+    assert good > weak_min
+    assert good > stray
+    assert good > no_prefix
+    assert more > fewer  # 单字分相同时数字更多（少漏一位）优先

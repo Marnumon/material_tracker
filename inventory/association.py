@@ -42,6 +42,22 @@ class CellObservation:
     failure_reason: str = ""
     truncated: bool = False  # 检测框尺寸异常，疑似被 UI 遮挡/截断
     truncation_reason: str = ""
+    # 图标区被 UI 截掉、仅数量条可见的部分观察：身份需完整帧证据覆盖，
+    # 数量读数可用于行偏移投票（不是尺寸异常的 truncation）。
+    partial: bool = False
+
+
+@dataclass(frozen=True)
+class FrameLayout:
+    """一帧的网格结构签名，用于判断无交集帧能否按同构布局顺序追加。"""
+
+    columns: tuple[int, ...]
+    card_width: float
+    card_height: float
+    col_period: float
+    row_period: float
+    image_width: int
+    image_height: int
 
 
 @dataclass
@@ -53,6 +69,9 @@ class FrameCells:
     # 截图是否本身就是紧贴材料网格的局部裁剪（网格区域几乎铺满整张图）。
     # 全屏截图有周围场景/UI，不会满足该条件。
     partial_crop: bool = False
+    # 帧结构签名（列集合、卡片尺寸、周期、图宽）。无交集帧追加时要求
+    # 结构同构；手工构造的测试帧可为空，退回按单元格列集合判断。
+    layout: FrameLayout | None = None
 
 
 @dataclass
@@ -147,8 +166,17 @@ def _merge_identity(
     ok_pairs = _trusted_ok(results, observations)
     ok = [result for result, _ in ok_pairs]
     if not ok:
-        # 没有任何成功的识别：保留最优先的状态与原因。
-        pick = next((r for r in results if r.status == STATUS_NEEDS_REVIEW), results[0])
+        # 没有任何成功的识别：优先采用非部分观察的状态与原因，避免仅数量条
+        # 可见的部分观察把完整卡片的非采集物判定覆盖成待复核。
+        preferred = [
+            result
+            for result, observation in zip(results, observations)
+            if not observation.partial
+        ] or results
+        pick = next(
+            (r for r in preferred if r.status == STATUS_NEEDS_REVIEW),
+            preferred[0],
+        )
         return pick, False
     ids = {r.material_id for r in ok}
     if len(ids) == 1 and None not in ids:
@@ -203,20 +231,62 @@ def _resolution_note(members: list[tuple[str, CellObservation]]) -> str:
     )
     notes: list[str] = []
     for frame_id, cell in members:
-        if not cell.truncated:
+        if not cell.truncated and not cell.partial:
             continue
         fields: list[str] = []
         if has_full_identity and cell.identity.status == STATUS_OK:
             fields.append("身份")
         if has_full_quantity and cell.quantity.status == STATUS_OK:
             fields.append("数量")
+        if cell.partial and has_full_identity and cell.identity.status != STATUS_OK:
+            fields.append("身份")
         if not fields:
             continue
-        reason = cell.truncation_reason or "尺寸异常"
+        reason = cell.truncation_reason or (
+            "仅数量条可见" if cell.partial else "尺寸异常"
+        )
+        kind = "局部观察" if cell.partial else "残缺观察"
         notes.append(
-            f"{frame_id} 残缺观察（{reason}）的{'/'.join(fields)}已由完整帧证据取代"
+            f"{frame_id} {kind}（{reason}）的{'/'.join(fields)}已由完整帧证据取代"
         )
     return "；".join(notes)
+
+
+def _frames_compatible(a: FrameCells, b: FrameCells) -> bool:
+    """判断两帧是否属于同构的背包网格布局（可顺序拼接为独立行块）。
+
+    要求列集合一致、卡片宽度与网格周期相对卡片宽度的比例接近，且图宽
+    同量级（同设备/同裁剪比例）。可见行数允许不同（滚动后会少/多几行）。
+    """
+    la, lb = a.layout, b.layout
+    if la is not None and lb is not None:
+        if not la.columns or la.columns != lb.columns:
+            return False
+        if la.card_width <= 0 or lb.card_width <= 0:
+            return False
+        if abs(la.card_width - lb.card_width) > 0.15 * max(
+            la.card_width, lb.card_width
+        ):
+            return False
+        for period_a, period_b in (
+            (la.col_period, lb.col_period),
+            (la.row_period, lb.row_period),
+        ):
+            if period_a > 0 and period_b > 0:
+                ratio_a = period_a / la.card_width
+                ratio_b = period_b / lb.card_width
+                if abs(ratio_a - ratio_b) > 0.15 * max(ratio_a, ratio_b):
+                    return False
+        if la.image_width > 0 and lb.image_width > 0:
+            if abs(la.image_width - lb.image_width) > 0.08 * max(
+                la.image_width, lb.image_width
+            ):
+                return False
+        return True
+    # 手工/旧调用没有布局签名：按可观察到的列集合是否相同判断。
+    cols_a = {cell.col for cell in a.cells}
+    cols_b = {cell.col for cell in b.cells}
+    return bool(cols_a) and cols_a == cols_b
 
 
 def associate(
@@ -230,11 +300,11 @@ def associate(
     frames[0] 作为参考帧，其余帧各自估计相对它的行偏移；偏移证据不足的帧
     被跳过（其观察不进入快照），并返回 None 供调用方标记完整性。
 
-    allow_disjoint=True 时（局部裁剪截图，多张图可能分别只拍上下不重叠的
-    几行）：若某帧与已纳入帧没有任何共同采集物（不存在需要去重的重叠格），
-    不强行决定它相对参考帧的真实行号，而是把它作为独立数据块追加到已占用
-    行之后，保留全部观察且避免行号冲突；一旦存在共同材料却凑不够偏移票数，
-    仍返回 None 标为未解析，不猜测对齐。
+    allow_disjoint=True 时：若某帧没有可用的偏移证据，但与已纳入帧没有
+    任何共同采集物（不存在需要去重的重叠格）且网格结构同构，则不强行决定
+    它相对参考帧的真实行号，而是把它作为独立数据块顺序追加到已占用行之后，
+    保留全部观察且避免行号冲突；一旦存在共同材料却凑不够偏移票数，或布局
+    不同构，仍返回 None 标为未解析，不猜测对齐。
 
     Returns:
         (堆叠格列表, 每帧相对参考帧的偏移列表)；参考帧偏移为 0。
@@ -250,6 +320,8 @@ def associate(
         for cell in reference.cells
         if cell.identity.status == STATUS_OK and cell.identity.material_id
     }
+    accepted_frames = [reference]
+    disjoint_frames: set[str] = set()
     for frame in frames[1:]:
         offset = estimate_row_offset(reference, frame, max_offset, min_votes)
         frame_ids = {
@@ -262,13 +334,16 @@ def associate(
             and allow_disjoint
             and frame.cells
             and not (frame_ids & accepted_ids)
+            and all(_frames_compatible(accepted, frame) for accepted in accepted_frames)
         ):
             next_row = max(occupied_rows) + 1 if occupied_rows else 0
             offset = next_row - min(cell.row for cell in frame.cells)
+            disjoint_frames.add(frame.frame_id)
         offsets.append(offset)
         if offset is not None:
             occupied_rows.update(cell.row + offset for cell in frame.cells)
             accepted_ids.update(frame_ids)
+            accepted_frames.append(frame)
 
     # 用参考帧坐标系汇总：键为 (row, col)，值为该格各帧观察。
     grouped: dict[tuple[int, int], list[tuple[str, CellObservation]]] = defaultdict(list)
@@ -281,8 +356,13 @@ def associate(
             grouped[(cell.row + offset, cell.col)].append((frame.frame_id, cell))
 
     stacks: list[LinkedStack] = []
+    noted_disjoint: set[str] = set()
     for (row, col), members in sorted(grouped.items()):
         cells = [cell for _, cell in members]
+        # 没有任何完整观察覆盖的部分观察（只有数量条可见）不产生材料堆叠格：
+        # 它参与了对齐投票，但身份始终无证据，不应作为待复核材料混入快照。
+        if all(cell.partial for cell in cells):
+            continue
         identities = [cell.identity for cell in cells]
         quantities = [cell.quantity for cell in cells]
         identity, id_conflict = _merge_identity(identities, cells)
@@ -305,6 +385,18 @@ def associate(
         for frame_id, _ in members:
             if frame_id not in source_frames:
                 source_frames.append(frame_id)
+        notes = []
+        base_note = _resolution_note(members)
+        if base_note:
+            notes.append(base_note)
+        for frame_id in source_frames:
+            if frame_id in disjoint_frames and frame_id not in noted_disjoint:
+                noted_disjoint.add(frame_id)
+                notes.append(
+                    f"帧 {frame_id} 与已关联帧无共同材料，"
+                    "按同构网格顺序追加为独立行块（行号仅顺序拼接）"
+                )
+        resolution_note = "；".join(notes)
 
         stacks.append(
             LinkedStack(
@@ -320,7 +412,7 @@ def associate(
                 link_status=link_status,
                 link_confidence=link_confidence,
                 failure_reason="；".join(reasons),
-                resolution_note=_resolution_note(members),
+                resolution_note=resolution_note,
             )
         )
     return stacks, offsets

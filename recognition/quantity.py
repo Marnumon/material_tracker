@@ -34,11 +34,13 @@ _BAND_BOTTOM_RATIO = 0.72
 # 数量条上方可能带图标残片，中位数会被拉高；低分位数更接近纯黑背景。
 _BACKGROUND_PERCENTILE = 10
 _THRESHOLD_RATIO = 0.30
-# 小字号（局部截图卡片更小，数字高度约 21px，模板原生数字高度约 30px）：
-# 抗锯齿亮边占笔画比例更大，同一 0.30 阈值会把笔画二值化得明显偏粗，
-# 2/6 等字形的结构被糊成 1/5。整帧判定为局部裁剪且相对模板数字高度
-# 低于该比例时改用更高阈值，把抗锯齿边缘剔薄；全屏截图不启用。
-_SMALL_GLYPH_HEIGHT_RATIO = 0.80
+# 不同分辨率/截图方式下字体笔画抗锯齿程度不同：固定 0.30 阈值在局部
+# 截图（数字约 21px）和手机横屏（约 17px）上会把笔画二值化得偏粗，
+# 2/6 等字形被糊成 1/5；而全屏截图（数字约 19px，但更锐利/个别底边
+# 略被裁）维持 0.30 才稳定。单看字形高度无法区分这两类（两者都低于
+# 模板 30px 的 0.8 倍），因此改为对每张卡尝试多档相对阈值，按字形与
+# 模板的匹配质量（最弱单字优先）连续选最可信的一档，不再用整帧布尔开关。
+_THRESHOLD_CANDIDATES = (0.30, 0.40, 0.50)
 _THRESHOLD_RATIO_SMALL = 0.50
 # 字符连通域的相对筛选条件。
 _MIN_AREA_RATIO = 0.005
@@ -287,6 +289,20 @@ def _segment_glyphs(
     return glyphs
 
 
+def _split_matches(
+    matches: list[GlyphMatch],
+) -> tuple[str, int | None, list[GlyphMatch], list[GlyphMatch]]:
+    """按 x 前缀拆分匹配结果：返回（原始文本、前缀下标、数字、非数字）。"""
+    raw_text = "".join(match.char for match in matches)
+    prefix = next(
+        (index for index, match in enumerate(matches) if match.char == "x"), None
+    )
+    tail = matches[prefix + 1 :] if prefix is not None else matches
+    digits = [match for match in tail if match.char.isdigit()]
+    stray = [match for match in tail if not match.char.isdigit()]
+    return raw_text, prefix, digits, stray
+
+
 class QuantityRecognizer:
     """用分割 + 字形模板匹配识别卡片数量。"""
 
@@ -307,49 +323,8 @@ class QuantityRecognizer:
         self.score_ok = score_ok
         self.score_review = score_review
 
-    def recognize(
-        self, card_image: np.ndarray, small_glyphs: bool | None = None
-    ) -> QuantityResult:
-        """识别一张卡片的数量；失败时保留状态与原因。
-
-        small_glyphs 由调用方按整帧是否局部裁剪截图传入：局部截图的
-        卡片整体更小，数字笔画抗锯齿占比高，需改用更高的二值化阈值；
-        全屏截图（False）即使个别卡片框被裁导致字形偏矮，也不改阈值。
-        未提供上下文（None，单卡调试/实验脚本）时按字形相对模板高度自动判断。
-        """
-        band = _quantity_band(card_image)
-        if band.size == 0:
-            return QuantityResult(
-                status=STATUS_FAILED, failure_reason="卡片图像为空，无法读取数量条"
-            )
-        # band_ratio 可被注入（测试用），重新按实例比例截取。
-        if self.band_ratio != _BAND_BOTTOM_RATIO and card_image.ndim >= 2:
-            band = card_image[int(card_image.shape[0] * self.band_ratio) :, :]
-        glyphs = _segment_glyphs(band)
-        if glyphs and self.templates:
-            digit_heights = [
-                template.shape[0]
-                for char, template in self.templates.items()
-                if char.isdigit()
-            ]
-            reference_height = (
-                float(np.median(digit_heights)) if digit_heights else 0.0
-            )
-            tallest = max(item[3] for item in glyphs)
-            if (
-                reference_height > 0
-                and small_glyphs is not False
-                and tallest < reference_height * _SMALL_GLYPH_HEIGHT_RATIO
-            ):
-                thin_glyphs = _segment_glyphs(band, _THRESHOLD_RATIO_SMALL)
-                if thin_glyphs:
-                    glyphs = thin_glyphs
-        if not glyphs:
-            return QuantityResult(
-                status=STATUS_FAILED,
-                failure_reason="数量条中没有可分割的白色字符",
-            )
-
+    def _match_glyphs(self, glyphs) -> list[GlyphMatch]:
+        """把分割出的字形逐一与所有模板比对，取最佳字符与分数。"""
         matches: list[GlyphMatch] = []
         for x, _, width, height, glyph in glyphs:
             scored: list[tuple[str, float, np.ndarray]] = []
@@ -361,17 +336,57 @@ class QuantityRecognizer:
                 scored.append((char, score, scaled))
             best_char, best_score = _resolve_glyph_choice(scored, glyph)
             matches.append(GlyphMatch(best_char, best_score, x))
+        return matches
 
-        raw_text = "".join(match.char for match in matches)
-        # 忽略数量前缀前可能出现的图标残片。
-        prefix = next(
-            (index for index, match in enumerate(matches) if match.char == "x"), None
-        )
-        tail = matches[prefix + 1 :] if prefix is not None else matches
-        digits = [match for match in tail if match.char.isdigit()]
-        # 前缀之后应全部是数字；出现其他字形（如被遮挡粘连的块被判成 x）
-        # 说明读数可能缺位，不能悄悄丢掉这个字形后当成完整数字。
-        stray = [match for match in tail if not match.char.isdigit()]
+    @staticmethod
+    def _candidate_quality(matches: list[GlyphMatch]) -> tuple:
+        """候选阈值的质量键：前缀/最弱单字优先，其次均分与解析干净度。
+
+        取最低单字分而不是均分，是为了避免多数高分数字掩盖某一个被
+        阈值糊坏/切碎的数字（例如 2 被读成 1 时该单字分接近随机）。
+        """
+        _, prefix, digits, stray = _split_matches(matches)
+        has_prefix = 1 if prefix is not None else 0
+        if digits:
+            scores = [match.score for match in digits]
+            min_score = min(scores)
+            mean_score = sum(scores) / len(scores)
+        else:
+            min_score = -1e6
+            mean_score = -1e6
+        return (has_prefix, min_score, mean_score, -len(stray), len(digits))
+
+    def recognize(self, card_image: np.ndarray) -> QuantityResult:
+        """识别一张卡片的数量；失败时保留状态与原因。
+
+        对多档二值化阈值分别分割/匹配，选择字形匹配质量最高的结果；
+        不再依赖调用方传入整帧类型的布尔开关，从而适配不同分辨率与
+        截图缩放比例。
+        """
+        band = _quantity_band(card_image)
+        if band.size == 0:
+            return QuantityResult(
+                status=STATUS_FAILED, failure_reason="卡片图像为空，无法读取数量条"
+            )
+        # band_ratio 可被注入（测试用），重新按实例比例截取。
+        if self.band_ratio != _BAND_BOTTOM_RATIO and card_image.ndim >= 2:
+            band = card_image[int(card_image.shape[0] * self.band_ratio) :, :]
+        candidates: list[tuple[tuple, list, list[GlyphMatch]]] = []
+        for ratio in _THRESHOLD_CANDIDATES:
+            glyphs = _segment_glyphs(band, ratio)
+            if not glyphs:
+                continue
+            matches = self._match_glyphs(glyphs)
+            candidates.append((self._candidate_quality(matches), glyphs, matches))
+        if not candidates:
+            return QuantityResult(
+                status=STATUS_FAILED,
+                failure_reason="数量条中没有可分割的白色字符",
+            )
+        # 同分时保留候选顺序中更靠前（默认阈值）的结果，避免无谓改变。
+        _, glyphs, matches = max(candidates, key=lambda item: item[0])
+
+        raw_text, prefix, digits, stray = _split_matches(matches)
         if not digits:
             return QuantityResult(
                 raw_text=raw_text,

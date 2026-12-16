@@ -12,13 +12,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import median
+from typing import Any
 
 import cv2
 import numpy as np
 
-from inventory.association import CellObservation, FrameCells, associate
+from inventory.association import (
+    CellObservation,
+    FrameCells,
+    FrameLayout,
+    associate,
+)
 from inventory.snapshot import build_snapshot
-from models.schema import STATUS_OK, InventorySnapshot
+from models.schema import (
+    STATUS_NEEDS_REVIEW,
+    STATUS_OK,
+    IdentityResult,
+    InventorySnapshot,
+    QuantityResult,
+)
 from recognition.card_detector import (
     STATUS_OK as CARD_OK,
     detect_backpack_region,
@@ -47,6 +60,26 @@ def read_image(path: str) -> np.ndarray:
     return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
 
 
+def _median_card_width(cards: list[Any]) -> float | None:
+    widths = sorted(
+        float(card.bbox[2] - card.bbox[0])
+        for card in cards
+        if card.bbox[2] > card.bbox[0]
+    )
+    if not widths:
+        return None
+    return float(median(widths))
+
+
+def _median_card_height(cards: list[Any]) -> float:
+    heights = sorted(
+        float(card.bbox[3] - card.bbox[1])
+        for card in cards
+        if card.bbox[3] > card.bbox[1]
+    )
+    return float(median(heights)) if heights else 0.0
+
+
 def frame_from_image(
     path: str, identity: IdentityRecognizer, quantity: QuantityRecognizer
 ) -> FrameCells:
@@ -64,37 +97,139 @@ def frame_from_image(
         partial_crop = (
             (rx2 - rx1) >= width * 0.85 and (ry2 - ry1) >= height * 0.85
         )
-    cards = [c for c in detect_cards(image, grid, region) if c.status == CARD_OK]
-    cells = []
+    cards = detect_cards(image, grid, region)
+    ok_cards = [card for card in cards if card.status == CARD_OK]
+    # 身份模板尺度以同帧卡片中位宽度为基准动态选取；一帧内卡片等宽。
+    card_width = _median_card_width(ok_cards)
+
+    raw_entries: list[tuple[Any, IdentityResult, QuantityResult, bool, bool, list[str]]] = []
+    deferred_partial: list[tuple[Any, np.ndarray]] = []
     for card in cards:
         x1, y1, x2, y2 = card.bbox
+        if x2 <= x1 or y2 <= y1:
+            continue
         crop = image[y1:y2, x1:x2]
-        # 按帧类型裁剪模板尺度搜索：局部裁剪只搜小尺度、全屏只搜原尺度，
-        # 与数量的小字号阈值一样由整帧是否局部裁剪决定。
-        identity_result = identity.recognize(crop, partial_crop=partial_crop)
-        # 局部裁剪截图整体缩小，数量数字需启用小字号阈值；全屏截图禁用。
-        quantity_result = quantity.recognize(crop, small_glyphs=partial_crop)
+        if card.status != CARD_OK:
+            # 图标区被界面截断、只剩数量条的残行先记下；待确认同帧真实
+            # 材料列后再决定是否保留，排除左侧圆形导航图标等列外假卡。
+            deferred_partial.append((card, crop))
+            continue
+        identity_result = identity.recognize(crop, card_width=card_width)
+        quantity_result = quantity.recognize(crop)
         cursor_occluded = cursor_occludes_quantity_band(crop)
         occlusion_reasons: list[str] = []
         if card.truncated:
             occlusion_reasons.append(card.failure_reason)
         if cursor_occluded:
             occlusion_reasons.append("鼠标指针遮挡数量条，读数可能不完整")
+        raw_entries.append(
+            (
+                card,
+                identity_result,
+                quantity_result,
+                False,
+                card.truncated or cursor_occluded,
+                occlusion_reasons,
+            )
+        )
+
+    # 真实材料列以同帧成功识别出采集物的列为准：某帧顶部被截的残卡可能
+    # 恰好落在左侧导航栏列（例如极左上角截断卡仍被检测层判为 ok），不能
+    # 因此把导航栏列当成材料列；列集合必须跨帧一致才能对齐行偏移。
+    material_cols = {
+        card.col
+        for card, identity_result, *_ in raw_entries
+        if identity_result.status == STATUS_OK
+    }
+    if not material_cols:
+        material_cols = {card.col for card, *_ in raw_entries}
+    if not material_cols:
+        material_cols = {card.col for card, _ in deferred_partial}
+    if not material_cols:
+        return FrameCells(
+            frame_id=Path(path).stem, cells=[], partial_crop=partial_crop
+        )
+    raw_entries = [
+        entry for entry in raw_entries if entry[0].col in material_cols
+    ]
+
+    for card, crop in deferred_partial:
+        if card.col not in material_cols:
+            continue
+        # 图标区被上/下界面截掉、只剩数量条的残行：保留为部分观察，
+        # 用可见数量条作为跨帧对齐证据，身份等待完整帧覆盖，不当作
+        # 已确认材料计数。
+        quantity_result = quantity.recognize(crop)
+        if (
+            quantity_result.status != STATUS_OK
+            or quantity_result.quantity is None
+            or not quantity_result.raw_text.startswith("x")
+        ):
+            continue
+        identity_result = IdentityResult(
+            status=STATUS_NEEDS_REVIEW,
+            failure_reason=(
+                "卡片图标区被界面截断，仅数量条可见；"
+                "身份需由完整帧证据覆盖或人工复核"
+            ),
+        )
+        raw_entries.append(
+            (
+                card,
+                identity_result,
+                quantity_result,
+                True,
+                False,
+                ["仅数量条可见（图标区被界面截断）"],
+            )
+        )
+
+    if not raw_entries:
+        return FrameCells(
+            frame_id=Path(path).stem, cells=[], partial_crop=partial_crop
+        )
+
+    # 行列编号以真实材料列为基准对齐到 0：同布局各帧的材料列集合一致，
+    # 归一后跨帧行偏移投票才能落在同一列号上。
+    min_row = min(card.row for card, *_ in raw_entries)
+    min_col = min(material_cols)
+    columns = tuple(sorted(col - min_col for col in material_cols))
+    layout = FrameLayout(
+        columns=columns,
+        card_width=float(card_width)
+        if card_width is not None
+        else float(_median_card_width([card for card, *_ in raw_entries]) or 0.0),
+        card_height=_median_card_height(ok_cards)
+        or _median_card_height([card for card, *_ in raw_entries]),
+        col_period=float(grid.x_period) if grid is not None else 0.0,
+        row_period=float(grid.y_period) if grid is not None else 0.0,
+        image_width=int(width),
+        image_height=int(height),
+    )
+
+    cells: list[CellObservation] = []
+    for card, identity_result, quantity_result, is_partial, truncated, reasons in raw_entries:
+        row = card.row - min_row
+        col = card.col - min_col
         cells.append(
             CellObservation(
-                row=card.row,
-                col=card.col,
+                row=row,
+                col=col,
                 identity=identity_result,
                 quantity=quantity_result,
-                observation_id=f"{Path(path).stem}-r{card.row}c{card.col}",
+                observation_id=f"{Path(path).stem}-r{row}c{col}",
                 screenshot_path=path,
                 status=STATUS_OK,
-                truncated=card.truncated or cursor_occluded,
-                truncation_reason="；".join(occlusion_reasons),
+                truncated=truncated,
+                truncation_reason="；".join(reasons),
+                partial=is_partial,
             )
         )
     return FrameCells(
-        frame_id=Path(path).stem, cells=cells, partial_crop=partial_crop
+        frame_id=Path(path).stem,
+        cells=cells,
+        partial_crop=partial_crop,
+        layout=layout,
     )
 
 
@@ -117,9 +252,9 @@ def analyze_round(
     recognizer_qty = quantity if quantity is not None else QuantityRecognizer()
 
     frames = [frame_from_image(path, recognizer_id, recognizer_qty) for path in frame_paths]
-    # 局部裁剪截图可能多张分别只拍上下不重叠的行；全屏截图保持原有严格规则。
-    allow_disjoint = bool(frames) and all(frame.partial_crop for frame in frames)
-    stacks, offsets = associate(frames, allow_disjoint=allow_disjoint)
+    # 是否允许无交集帧顺序追加由关联层按网格结构同构 + 无共同材料判定，
+    # 不再依赖「局部裁剪占比」这类固定场景条件。
+    stacks, offsets = associate(frames, allow_disjoint=bool(frames))
     snapshot = build_snapshot(
         task_id,
         phase,

@@ -7,6 +7,7 @@
 from .association import (  # noqa: F401
     CellObservation,
     FrameCells,
+    FrameLayout,
     LinkedStack,
     associate,
     estimate_row_offset,
