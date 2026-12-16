@@ -106,6 +106,35 @@ def test_truncated_observation_does_not_vote_for_offset() -> None:
     assert estimate_row_offset(a, b) is None
 
 
+def test_one_sided_truncated_observation_votes_with_complete_counterpart() -> None:
+    """一格一侧完整、另一侧被顶部 UI 截断但读数 ok 时，仍能配对投票定位偏移。"""
+    a = FrameCells(
+        "a",
+        [
+            _obs(0, c, "蜂窝", 100 + c) for c in range(3)
+        ]
+        + [_obs(3, c, "海桑花", 200 + c) for c in range(3)],
+    )
+    b = FrameCells(
+        "b",
+        [
+            _obs(0, c, "海桑花", 200 + c, truncated=True) for c in range(3)
+        ]
+        + [_obs(1, c, "海藻", 300 + c) for c in range(3)],
+    )
+
+    assert estimate_row_offset(a, b) == 3
+    stacks, offsets = associate([a, b])
+    assert offsets == [0, 3]
+    # 重叠的 3 格合并；完整帧读数胜出并留下取代说明。
+    assert len(stacks) == 9
+    merged = [stack for stack in stacks if stack.row == 3][0]
+    assert merged.identity.material_id == "海桑花"
+    assert merged.quantity.quantity == 200
+    assert merged.link_status == "ok"
+    assert "残缺观察" in merged.resolution_note
+
+
 def test_truncated_observation_is_resolved_by_complete_frame() -> None:
     """残缺帧末尾数字被挡住时，完整帧读数胜出，冲突被自动消解。"""
     a = FrameCells(

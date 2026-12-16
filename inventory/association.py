@@ -96,14 +96,18 @@ def _vote(a: FrameCells, b: FrameCells, offset: int) -> int:
 
     身份和数量各算一票，但只统计双方都是 ok 的字段——
     待复核/失败字段不参与投票，避免猜测值制造虚假的偏移证据。
+    同一格两侧都被标记截断时两侧读数都不可靠，跳过；只要有一侧是完整
+    观察，另一侧即使被截断（例如滚动后贴到顶部被压掉一条），识别为 ok
+    的字段仍可与完整读数配对投票——读残的数值自然对不上完整值，不会
+    凭空制造一致票。
     """
     map_a = {(c.row, c.col): c for c in a.cells}
     votes = 0
     for cell in b.cells:
-        if cell.truncated:
-            continue
         counterpart = map_a.get((cell.row + offset, cell.col))
-        if counterpart is None or counterpart.truncated:
+        if counterpart is None:
+            continue
+        if cell.truncated and counterpart.truncated:
             continue
         if (
             cell.identity.status == STATUS_OK
