@@ -21,7 +21,7 @@ import argparse
 import os
 import sys
 
-from inventory import manifest, task
+from inventory import empty_backpack, manifest, task
 from inventory.pipeline import RoundAnalysis, analyze_round
 from models.schema import ComparisonResult
 from modules import storage
@@ -57,12 +57,35 @@ def resolve_paths(args: argparse.Namespace) -> tuple[str, str, str, str]:
     return task_id, before_dir, after_dir, output_dir
 
 
-def _guard_empty_round(result: RoundAnalysis, phase: str) -> None:
-    """空轮次不能生成 complete 快照，否则缺失材料会被当作 0 算成减少。"""
+def _guard_empty_round(
+    result: RoundAnalysis,
+    phase: str,
+    *,
+    allow_empty: bool = False,
+) -> None:
+    """空轮次守卫：默认不可信；只有用户显式声明该轮为空背包时才放行。
+
+    - allow_empty=False（默认）：标 incomplete，缺失材料不能被当作 0，
+      避免仅凭「没截图」就伪造归零。
+    - allow_empty=True（用户在截图区点了「背包为空」）：该轮背包确实为空，
+      标 ``empty_round=True`` 但 completeness=complete，materials 为空，
+      比较器据此把另一侧材料按 0 参与差值。这与「有截图但漏检某材料」
+      不同——后者仍走 unmatched，绝不当 0。
+
+    触发条件由调用方判定：读取轮次目录里的空背包声明文件，且该轮确实
+    没有截图（有截图时提交流程会清除声明，这里再兜底判断一次）。
+    """
     if result.frame_count:
         return
-    result.snapshot.completeness = "incomplete"
-    note = f"{phase} 轮次目录无 frame_*.png，无法构建快照"
+    if allow_empty:
+        result.snapshot.empty_round = True
+        result.snapshot.completeness = "complete"
+        note = (
+            f"{phase} 轮次未提交截图，按空背包处理（该轮所有材料数量为 0）"
+        )
+    else:
+        result.snapshot.completeness = "incomplete"
+        note = f"{phase} 轮次目录无 frame_*.png，无法构建快照"
     result.snapshot.failure_reason = "; ".join(
         part for part in (result.snapshot.failure_reason, note) if part
     )
@@ -148,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         if not frames
     ]
     if missing:
-        print(f"[analyze] 轮次无截图：{', '.join(missing)}（不会把缺失当作 0）")
+        print(f"[analyze] 轮次无截图：{', '.join(missing)}（仅声明空背包的轮次按 0 计算）")
 
     print(f"[analyze] 任务：{task_id}")
     print(f"[analyze] BEFORE：{before_dir}")
@@ -156,10 +179,19 @@ def main(argv: list[str] | None = None) -> int:
 
     before = analyze_round(before_frames, task_id, task.PHASE_BEFORE)
     after = analyze_round(after_frames, task_id, task.PHASE_AFTER)
-    _guard_empty_round(before, task.PHASE_BEFORE)
-    _guard_empty_round(after, task.PHASE_AFTER)
-    _guard_manifest(before_dir, before, task.PHASE_BEFORE)
-    _guard_manifest(after_dir, after, task.PHASE_AFTER)
+    # 空背包必须由用户在截图区显式声明；仅凭「某轮没截图」不再自动推断，
+    # 否则误删/忘截会被当成空背包伪造巨额增减。声明文件落盘在轮次目录，
+    # 且该轮确实没有截图时才放行（有截图时提交流程已清除声明，这里兜底）。
+    before_empty = not before_frames and empty_backpack.is_declared(task_id, task.PHASE_BEFORE)
+    after_empty = not after_frames and empty_backpack.is_declared(task_id, task.PHASE_AFTER)
+    _guard_empty_round(before, task.PHASE_BEFORE, allow_empty=before_empty)
+    _guard_empty_round(after, task.PHASE_AFTER, allow_empty=after_empty)
+    # 声明为空背包的轮次没有截图，不做 manifest 守卫（残留的坏清单
+    # 不应把「用户明确声明的空轮次」重新打成 incomplete）。
+    if not before.snapshot.empty_round:
+        _guard_manifest(before_dir, before, task.PHASE_BEFORE)
+    if not after.snapshot.empty_round:
+        _guard_manifest(after_dir, after, task.PHASE_AFTER)
     _print_round("BEFORE", before)
     _print_round("AFTER ", after)
 

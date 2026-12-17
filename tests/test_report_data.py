@@ -166,6 +166,38 @@ def test_report_data_applies_user_corrections_without_touching_raw(tmp_path) -> 
         assert handle.read() == raw_before_text
 
 
+def test_zero_fill_missing_side_turns_unmatched_into_change(tmp_path) -> None:
+    """确认补 0：把 AFTER 独有的 ghost 在 BEFORE 补 0 后重算为真实增加。"""
+    from report_data import save_board_edits
+
+    analysis_dir = str(tmp_path / "analysis")
+    os.makedirs(analysis_dir, exist_ok=True)
+    _write_analysis(analysis_dir)  # wood 双边、ghost 仅 AFTER（unmatched）
+
+    before_snapshot = storage.load_json(os.path.join(analysis_dir, "before_snapshot.json"))
+    after_snapshot = storage.load_json(os.path.join(analysis_dir, "after_snapshot.json"))
+    desired_before = {
+        key: {"quantity": value["quantity"], "stack_count": value["stack_count"]}
+        for key, value in before_snapshot["payload"]["materials"].items()
+    }
+    desired_after = {
+        key: {"quantity": value["quantity"], "stack_count": value["stack_count"]}
+        for key, value in after_snapshot["payload"]["materials"].items()
+    }
+    # 用户确认 ghost 在采集前本就是 0。
+    desired_before["ghost"] = {"quantity": 0, "stack_count": 0}
+
+    result = save_board_edits("t1", analysis_dir, desired_before, desired_after, "确认补 0")
+    assert result["ok"] is True
+
+    data = build_report_data("t1", analysis_dir)
+    final = data["payload"]["final"]["comparison"]
+    assert final["unmatched"] == []
+    assert any(d["material_id"] == "ghost" and d["delta"] == 5 for d in final["increased"])
+    # 原始快照未被改写。
+    assert "ghost" not in before_snapshot["payload"]["materials"]
+
+
 def test_analyze_generates_report_data(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(analyze.manifest, "scan_frames", lambda directory: ["a.png", "b.png"])
 

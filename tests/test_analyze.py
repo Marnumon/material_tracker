@@ -158,7 +158,119 @@ def test_empty_round_is_never_complete() -> None:
     empty = _round("t1", "before", {}, frame_count=0)
     analyze._guard_empty_round(empty, "before")
     assert empty.snapshot.completeness == "incomplete"
+    assert empty.snapshot.empty_round is False
     assert "无 frame_*.png" in empty.snapshot.failure_reason
+
+
+def test_declared_empty_round_is_complete_and_marked() -> None:
+    """另一侧有截图时，空轮次声明为空背包：complete + empty_round。"""
+    empty = _round("t1", "before", {}, frame_count=0)
+    analyze._guard_empty_round(empty, "before", allow_empty=True)
+    assert empty.snapshot.empty_round is True
+    assert empty.snapshot.completeness == "complete"
+    assert "空背包" in empty.snapshot.failure_reason
+
+
+def test_main_single_round_without_declaration_is_incomplete(tmp_path, monkeypatch) -> None:
+    """只提交一侧截图但未声明另一侧空背包：不得自动推断，整体 incomplete。"""
+    monkeypatch.setattr(
+        analyze.manifest, "scan_frames",
+        lambda directory: [] if "b" in os.path.basename(directory) else ["a.png"],
+    )
+
+    def fake_round(paths, task_id, phase):
+        if phase == "before":
+            return _round(task_id, phase, {}, frame_count=0)
+        return _round(task_id, phase, {"蜂窝": (130, 1)})
+
+    monkeypatch.setattr(analyze, "analyze_round", fake_round)
+    # 没有空背包声明：analyze 必须保持 incomplete，不把空轮次当 0。
+    monkeypatch.setattr(analyze.empty_backpack, "is_declared", lambda *_a: False)
+    output = tmp_path / "analysis"
+    code = analyze.main([
+        "--task-id", "t1",
+        "--before-dir", str(tmp_path / "b"),
+        "--after-dir", str(tmp_path / "a"),
+        "--output-dir", str(output),
+    ])
+    assert code == 1
+    result = storage.load_result(str(output / "comparison.json"))["payload"]
+    assert result["completeness"] == "incomplete"
+    assert result["net"] == []
+    before = storage.load_snapshot(str(output / "before_snapshot.json"))["payload"]
+    assert before["empty_round"] is False
+
+
+def test_main_single_after_round_counts_before_as_zero(tmp_path, monkeypatch) -> None:
+    """只提交采集后截图 + 采集前已声明空背包：所有材料按 0 算采集量。"""
+    monkeypatch.setattr(
+        analyze.manifest, "scan_frames",
+        lambda directory: [] if "b" in os.path.basename(directory) else ["a.png"],
+    )
+
+    def fake_round(paths, task_id, phase):
+        if phase == "before":
+            return _round(task_id, phase, {}, frame_count=0)
+        return _round(task_id, phase, {"蜂窝": (130, 1), "睡铃": (20, 1)})
+
+    monkeypatch.setattr(analyze, "analyze_round", fake_round)
+    # 用户显式声明采集前背包为空。
+    monkeypatch.setattr(
+        analyze.empty_backpack, "is_declared",
+        lambda _tid, ph: ph == "before",
+    )
+    output = tmp_path / "analysis"
+    code = analyze.main([
+        "--task-id", "t1",
+        "--before-dir", str(tmp_path / "b"),
+        "--after-dir", str(tmp_path / "a"),
+        "--output-dir", str(output),
+    ])
+    assert code == 0
+    result = storage.load_result(str(output / "comparison.json"))["payload"]
+    assert [(d["material_id"], d["delta"]) for d in result["increased"]] == [
+        ("蜂窝", 130), ("睡铃", 20)
+    ]
+    assert result["decreased"] == []
+    assert result["unmatched"] == []
+    assert result["completeness"] == "complete"
+    assert "空背包" in result["failure_reason"]
+    before = storage.load_snapshot(str(output / "before_snapshot.json"))["payload"]
+    assert before["empty_round"] is True
+
+
+def test_main_single_before_round_counts_after_as_zero(tmp_path, monkeypatch) -> None:
+    """只提交采集前截图：采集后声明空背包，所有材料按 0 算消耗量。"""
+    monkeypatch.setattr(
+        analyze.manifest, "scan_frames",
+        lambda directory: ["b.png"] if os.path.basename(directory) == "b" else [],
+    )
+
+    def fake_round(paths, task_id, phase):
+        if phase == "before":
+            return _round(task_id, phase, {"蜂窝": (100, 1), "睡铃": (50, 1)})
+        return _round(task_id, phase, {}, frame_count=0)
+
+    monkeypatch.setattr(analyze, "analyze_round", fake_round)
+    # 用户显式声明采集后背包为空。
+    monkeypatch.setattr(
+        analyze.empty_backpack, "is_declared",
+        lambda _tid, ph: ph == "after",
+    )
+    output = tmp_path / "analysis"
+    code = analyze.main([
+        "--task-id", "t1",
+        "--before-dir", str(tmp_path / "b"),
+        "--after-dir", str(tmp_path / "a"),
+        "--output-dir", str(output),
+    ])
+    assert code == 0
+    result = storage.load_result(str(output / "comparison.json"))["payload"]
+    assert [(d["material_id"], d["delta"]) for d in result["decreased"]] == [
+        ("蜂窝", -100), ("睡铃", -50)
+    ]
+    assert result["increased"] == []
+    assert result["unmatched"] == []
 
 
 def test_bad_manifest_blocks_comparison(monkeypatch) -> None:

@@ -2,7 +2,7 @@
 
 主页以任务列表为中心：任务名 / 状态 / 变化 / 开始时间 / 描述，
 可查看、新建、删除任务。状态只有「完成」和「进行中」两态：
-完成 = 已提交 BEFORE 与 AFTER 截图 + 已分析 + 材料全部「已确认」（或用户手动确认）；其余皆为进行中。
+完成 = BEFORE 与 AFTER 两轮都就绪（已提交截图，或用户显式声明该轮背包为空）+ 已分析 + 材料全部「已确认」；其余皆为进行中。
 详情页看展示材料增减：图标 + 显示名 + BEFORE/AFTER + 变化量，
 增加用绿色 +N、减少用红色 -N，无法可靠比较的单边材料用橙色标记，
 绝不把缺口当成 0。状态列只有「已确认」「待确认」两种，完全由用户显式核对决定，
@@ -38,6 +38,7 @@ import report_data
 from inventory import (
     corrections,
     display_names,
+    empty_backpack,
     excluded_materials,
     inventory_order,
     manifest,
@@ -67,6 +68,10 @@ ICON_SIZE = 24
 ROW_HEIGHT = 32
 # 详情页左侧截图区固定宽度；右侧材料列表吸收其余空间。
 CAPTURE_COLUMN_WIDTH = 230
+# 缩略图行最小高度：约等于一行缩略图（96x72 图 + 删除按钮）的高度。
+# 让「背包为空」按钮在 0 张截图时也有位置，且有无截图时布局高度稳定；
+# 截图多于一行时该行自然增高，不会裁切缩略图。
+CAPTURE_THUMBS_MIN_HEIGHT = 104
 
 # 软件窗口图标：取自材料图标里的向阳花，裁掉透明边距后逐帧生成多尺寸 ICO，
 # 覆盖 tkinter 默认羽毛图标；Windows 任务栏取 32px 帧时也能保持清晰。
@@ -270,18 +275,22 @@ def board_all_confirmed(board: dict[str, Any] | None) -> bool:
 
 def infer_task_status(
     state: dict[str, Any] | None,
-    has_before: bool,
-    has_after: bool,
+    before_ready: bool,
+    after_ready: bool,
     has_report: bool,
     materials_all_confirmed: bool = False,
 ) -> str:
     """面板只有两态：完成 / 进行中。
 
-    「完成」要求：已提交 BEFORE 截图、已提交 AFTER 截图、已生成分析报告，
-    且材料全部「已确认」。历史 confirmed_at 不再参与判定；state 参数仅为
-    保持调用签名保留。缺任何一项（含采集/分析中途、失败、有待确认材料）都是「进行中」。
+    「完成」要求：BEFORE 与 AFTER 两轮都就绪（有截图，或用户显式声明该轮
+    背包为空）、已生成分析报告，且材料全部「已确认」。历史 confirmed_at
+    不再参与判定；state 参数仅为保持调用签名保留。缺任何一项（含采集/
+    分析中途、失败、有待确认材料）都是「进行中」。
+
+    注意参数名是「就绪」而非「有截图」：空背包声明也是合法的就绪方式，
+    由调用方 build_task_rows 合成后传入，这里只做两轮都就绪的纯判定。
     """
-    if has_before and has_after and has_report and materials_all_confirmed:
+    if before_ready and after_ready and has_report and materials_all_confirmed:
         return STATUS_DONE
     return STATUS_RUNNING
 
@@ -301,6 +310,7 @@ def build_task_rows(
     state_loader: Callable[[str], dict[str, Any] | None] | None = None,
     has_frames: Callable[[str, str], bool] | None = None,
     board_loader: Callable[[str], dict[str, Any] | None] | None = None,
+    empty_checker: Callable[[str, str], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """聚合任务面板行：扫描全部任务，合并状态/汇总/备注。
 
@@ -315,6 +325,7 @@ def build_task_rows(
     notes = notes if notes is not None else task_meta.load()
     load_state = state_loader or run_state.load
     check_frames = has_frames or _default_has_frames
+    check_empty = empty_checker or empty_backpack.is_declared
     load_board_for = board_loader or load_board
 
     rows: list[dict[str, Any]] = []
@@ -323,12 +334,17 @@ def build_task_rows(
         state = load_state(task_id)
         analysis_dir = os.path.join(task.task_directory(task_id), "analysis")
         has_report = os.path.isfile(os.path.join(analysis_dir, "comparison.json"))
-        has_before = check_frames(task_id, task.PHASE_BEFORE)
-        has_after = check_frames(task_id, task.PHASE_AFTER)
+        # 就绪 = 有截图 或 用户声明该轮背包为空；两轮都就绪才算采集完成。
+        before_ready = check_frames(task_id, task.PHASE_BEFORE) or check_empty(
+            task_id, task.PHASE_BEFORE
+        )
+        after_ready = check_frames(task_id, task.PHASE_AFTER) or check_empty(
+            task_id, task.PHASE_AFTER
+        )
         # 材料全部「已确认」即可判完成；有报告但没有看板数据时视为未确认。
         board = load_board_for(task_id) if has_report else None
         status = infer_task_status(
-            state, has_before, has_after, has_report, board_all_confirmed(board)
+            state, before_ready, after_ready, has_report, board_all_confirmed(board)
         )
         delta = summary.get("net_delta")
         rows.append(
@@ -463,6 +479,18 @@ def capture_button_label(running: bool) -> str:
     return "结束截图" if running else "开始截图"
 
 
+def empty_backpack_button_state(has_frames: bool, declared: bool) -> tuple[str, bool]:
+    """「背包为空」按钮文案与是否禁用。
+
+    - 有截图：缩略图会占据该区域，按钮不渲染（返回值仅用于逻辑完整性）。
+    - 无截图且已声明：显示「背包已空」，禁用，不可再次点击。
+    - 无截图未声明：显示「背包为空」，可点击声明。
+    """
+    if declared:
+        return "背包已空", True
+    return "背包为空", False
+
+
 def finish_capture_hotkey() -> None:
     """合成 Ctrl+Alt+Enter（保留给快捷键场景）。
 
@@ -517,8 +545,14 @@ def analysis_button_spec(task_id: str, busy: bool = False) -> dict[str, Any]:
     """
     if busy:
         return {"text": "分析中", "enabled": False}
-    before_ready = bool(phase_frames(task_id, task.PHASE_BEFORE))
-    after_ready = bool(phase_frames(task_id, task.PHASE_AFTER))
+    # 就绪 = 有截图 或 用户显式声明该轮背包为空。两轮都就绪才允许分析；
+    # 单有截图而未声明另一侧时不再自动推断空背包（避免误删/忘截被当 0）。
+    before_ready = bool(phase_frames(task_id, task.PHASE_BEFORE)) or empty_backpack.is_declared(
+        task_id, task.PHASE_BEFORE
+    )
+    after_ready = bool(phase_frames(task_id, task.PHASE_AFTER)) or empty_backpack.is_declared(
+        task_id, task.PHASE_AFTER
+    )
     reanalyze = has_report(task_id)
     return {
         "text": "重新分析" if reanalyze else "开始分析",
@@ -679,6 +713,15 @@ def load_board(
         before_qty = before_mats.get(material_id, {}).get("quantity")
         after_qty = after_mats.get(material_id, {}).get("quantity")
         delta = _int(item.get("delta", 0))
+        # 空背包轮次：comparison 已把缺失侧按 0 算进 delta，net 项的 before/
+        # after 就是比较时的权威值（0）；但快照里该侧没有材料，展示会变「—」。
+        # 用户确认后，用该权威值补齐缺失侧，让「采集前/采集后」列如实显示 0；
+        # 未确认时保留「—」表示待核实。只补缺失侧，不覆盖任何已识别的数值。
+        if material_id in confirmed_ids:
+            if before_qty is None and item.get("before") is not None:
+                before_qty = _int(item.get("before"))
+            if after_qty is None and item.get("after") is not None:
+                after_qty = _int(item.get("after"))
         rows.append(
             {
                 "material_id": material_id,
@@ -822,6 +865,41 @@ def format_category_summary(totals: dict[str, int]) -> str:
         return "0"
 
     return f"[花] {signed(_int(totals.get('flower', 0)))} - [矿] {signed(_int(totals.get('ore', 0)))}"
+
+
+def zero_fill_missing_sides(
+    rows: list[dict[str, Any]],
+    material_ids: Iterable[str],
+    desired_before: dict[str, dict[str, int]],
+    desired_after: dict[str, dict[str, int]],
+) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, int]], set[str]]:
+    """确认操作：把待确认材料里 unmatched 行的缺失侧补 0。
+
+    用户核对后确认「本来就是 0」，无需手动填 0：这里为每侧缺失的材料
+    生成 quantity=0 的期望值，交由 save_board_edits 写修正并重算差值，
+    使该材料从 unmatched 变成 changed（delta=已知侧-0）。changed 行两侧
+    都有值，保持原样；返回 (before, after, 被补 0 的材料 id 集合)。
+    """
+    wanted = {str(item) for item in material_ids if str(item)}
+    row_by_id = {
+        str(row.get("material_id", "")): row
+        for row in rows
+        if isinstance(row, dict) and str(row.get("material_id", ""))
+    }
+    before = {key: dict(value) for key, value in desired_before.items()}
+    after = {key: dict(value) for key, value in desired_after.items()}
+    filled: set[str] = set()
+    for material_id in wanted:
+        row = row_by_id.get(material_id)
+        if row is None or row.get("kind") != "unmatched":
+            continue
+        if row.get("before") is None and material_id not in before:
+            before[material_id] = {"quantity": 0, "stack_count": 0}
+            filled.add(material_id)
+        if row.get("after") is None and material_id not in after:
+            after[material_id] = {"quantity": 0, "stack_count": 0}
+            filled.add(material_id)
+    return before, after, filled
 
 
 def row_color(row: dict[str, Any]) -> str:
@@ -1391,9 +1469,11 @@ class DesktopApp:
         ttk.Label(zone, textvariable=count_var).grid(row=1, column=0, sticky="w", pady=(2, 2))
 
         # 缩略图容器：每张图一个带「×」删除按钮的小卡片，一行 2 张（× 在正下方）。
+        # 无截图时这里改放「背包为空」按钮；设最小高度让两种状态布局一致。
         thumbs = ttk.Frame(zone)
         thumbs.grid(row=2, column=0, sticky="ew")
         thumbs.columnconfigure(0, weight=1)
+        thumbs.rowconfigure(0, minsize=CAPTURE_THUMBS_MIN_HEIGHT)
         setattr(self, f"_{phase}_thumbs", thumbs)
         setattr(self, f"_{phase}_thumb_refs", [])
 
@@ -1448,6 +1528,23 @@ class DesktopApp:
             child.destroy()
         refs: list[Any] = []
         frames = phase_frames(self.current_task, phase)
+
+        # 有截图：提交成功即覆盖此前「背包为空」声明（避免声明与截图共存导致
+        # 口径冲突），缩略图占据该区域。
+        if frames:
+            if empty_backpack.is_declared(self.current_task, phase):
+                empty_backpack.clear(self.current_task, phase)
+        else:
+            # 无截图：显示「背包为空 / 背包已空」按钮，二者互斥占据缩略图区。
+            declared = empty_backpack.is_declared(self.current_task, phase)
+            text, disabled = empty_backpack_button_state(False, declared)
+            self.ttk.Button(
+                container,
+                text=text,
+                state=self.tk.DISABLED if disabled else self.tk.NORMAL,
+                command=lambda ph=phase: self._declare_empty_backpack(ph),
+            ).grid(row=0, column=0, sticky="w")
+
         for index, path in enumerate(frames):
             # 删除按钮放在缩略图正下方，卡片之间只留 1px 间隙，节省横向空间。
             card = self.ttk.Frame(container, padding=1)
@@ -1576,6 +1673,20 @@ class DesktopApp:
         self._refresh_capture_zone(phase)
         self._refresh_collect_area()
 
+    def _declare_empty_backpack(self, phase: str) -> None:
+        """声明某轮背包为空：落盘标记，刷新按钮与分析按钮可用性。
+
+        出报告后截图区锁定，不再接受声明变更；已有截图时按钮本就不渲染。
+        """
+        if not self.current_task or has_report(self.current_task):
+            return
+        if phase_frames(self.current_task, phase):
+            return
+        if not empty_backpack.declare(self.current_task, phase):
+            return
+        self._refresh_capture_zone(phase)
+        self._refresh_collect_area()
+
     def _delete_screenshot(self, phase: str, path: str) -> None:
         """删除单张已提交截图（仅限未生成报告的任务）。"""
         if not self.current_task:
@@ -1590,7 +1701,12 @@ class DesktopApp:
         """两轮截图就绪后分析；已有报告则就地重新分析，覆盖旧结果与旧修正。"""
         if not self.current_task:
             return
-        if not (phase_frames(self.current_task, task.PHASE_BEFORE) and phase_frames(self.current_task, task.PHASE_AFTER)):
+        def ready(phase: str) -> bool:
+            return bool(phase_frames(self.current_task, phase)) or empty_backpack.is_declared(
+                self.current_task, phase
+            )
+
+        if not (ready(task.PHASE_BEFORE) and ready(task.PHASE_AFTER)):
             return
         reanalyze = has_report(self.current_task)
         if reanalyze:
@@ -2158,16 +2274,36 @@ class DesktopApp:
 
     # ---------- 显式核对确认 ----------
     def _confirm_materials(self, material_ids: list[str]) -> None:
-        """把指定材料标记为已确认：保留已有确认，只增不减；落盘后刷新。"""
+        """把指定材料标记为已确认：保留已有确认，只增不减；落盘后刷新。
+
+        确认时若材料是 unmatched（某侧缺数据），用户表示「本来就是 0」，
+        自动把缺失侧补 0 并重算差值——省去手动填 0。changed 行不改动。
+        """
         if not self.current_task or self.board is None or not material_ids:
             return
         analysis_dir = paths_for_task(self.current_task)["analysis_dir"]
-        existing = material_confirmations.load_confirmations(analysis_dir)
         wanted = {str(item) for item in material_ids}
         wanted.discard("")
         # 只允许确认当前看板里存在的材料，避免残留 id 混进记录。
         current_ids = {row["material_id"] for row in self.board["rows"]}
-        merged = existing | (wanted & current_ids)
+        target = wanted & current_ids
+        if not target:
+            return
+
+        # 用户确认即视为「缺失侧本来为 0」：补 0 写修正、重算 report_data。
+        before, after, filled = zero_fill_missing_sides(
+            self.board["rows"], target,
+            self.board["desired_before"], self.board["desired_after"],
+        )
+        if filled:
+            result = save_board_edits(
+                self.current_task, before, after, "确认时缺失侧按 0 补录"
+            )
+            if not result.get("ok"):
+                return  # 补 0 失败则不写确认，保持界面与数据一致
+
+        existing = material_confirmations.load_confirmations(analysis_dir)
+        merged = existing | target
         if not save_material_confirmations(self.current_task, merged, analysis_dir):
             return
         self._refresh_board()

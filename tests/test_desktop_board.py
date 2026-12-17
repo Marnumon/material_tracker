@@ -164,6 +164,72 @@ def test_load_board_marks_explicit_confirmations_only(tmp_path) -> None:
     assert desktop.board_all_confirmed(board) is False
 
 
+def test_empty_round_missing_side_shows_zero_only_after_confirm(tmp_path) -> None:
+    """空背包轮次：采集前快照无材料，comparison 已按 0 算 delta。
+
+    材料行的「采集前」列在确认前保持 None（展示为「—」），用户确认后用
+    comparison 里的权威值 0 展示；delta 始终按 0 计算，不受确认影响。
+    """
+    task_id = "t_empty"
+    analysis_dir = os.path.join(str(tmp_path), task_id, "analysis")
+    os.makedirs(analysis_dir, exist_ok=True)
+    before = {
+        "task_id": task_id,
+        "phase": "before",
+        "completeness": "complete",
+        "materials": {},
+        "empty_round": True,
+    }
+    after = {
+        "task_id": task_id,
+        "phase": "after",
+        "completeness": "complete",
+        "materials": {
+            "黑晶琉璃": {"material_id": "黑晶琉璃", "quantity": 13031, "stack_count": 1}
+        },
+    }
+    comparison = {
+        "task_id": task_id,
+        "net": [
+            {
+                "material_id": "黑晶琉璃",
+                "before": 0,
+                "after": 13031,
+                "delta": 13031,
+                "status": "ok",
+                "reason": "",
+            }
+        ],
+        "increased": [],
+        "decreased": [],
+        "unmatched": [],
+        "completeness": "complete",
+    }
+    _write_envelope(os.path.join(analysis_dir, "before_snapshot.json"), before)
+    _write_envelope(os.path.join(analysis_dir, "after_snapshot.json"), after)
+    _write_envelope(os.path.join(analysis_dir, "comparison.json"), comparison)
+
+    # 确认前：采集前缺失侧保持 None（展示为「—」），delta 已按 0 算对。
+    board = desktop.load_board(task_id, analysis_dir)
+    assert board is not None
+    row = next(r for r in board["rows"] if r["material_id"] == "黑晶琉璃")
+    assert row["before"] is None
+    assert row["after"] == 13031
+    assert row["delta"] == 13031
+
+    # 确认后：采集前缺失侧用 comparison 的权威值 0 展示。
+    from inventory import material_confirmations
+
+    material_confirmations.save_confirmations(task_id, analysis_dir, ["黑晶琉璃"])
+    board = desktop.load_board(task_id, analysis_dir)
+    assert board is not None
+    row = next(r for r in board["rows"] if r["material_id"] == "黑晶琉璃")
+    assert row["before"] == 0
+    assert row["after"] == 13031
+    assert row["delta"] == 13031
+    assert desktop.format_count(row["before"]) == "0"
+
+
 def test_load_board_rows_follow_inventory_order(tmp_path) -> None:
     """看板行按背包顺序从上到下，而非按变化量大小。"""
     task_id = "t-order"
@@ -239,8 +305,53 @@ def test_apply_inline_quantity_rejects_invalid() -> None:
         raise AssertionError(f"应拒绝：列={column} 值={value!r}")
 
 
+def test_zero_fill_missing_sides_fills_only_unmatched_rows() -> None:
+    """确认时把 unmatched 缺失侧补 0，changed 行不动；返回被补 0 的 id。"""
+    rows = [
+        {"material_id": "雪菇", "kind": "unmatched", "before": 27403, "after": None},
+        {"material_id": "幽幽草", "kind": "unmatched", "before": None, "after": 41422},
+        {"material_id": "蜂窝", "kind": "changed", "before": 100, "after": 130, "delta": 30},
+    ]
+    desired_before = {
+        "雪菇": {"quantity": 27403, "stack_count": 1},
+        "蜂窝": {"quantity": 100, "stack_count": 1},
+    }
+    desired_after = {
+        "幽幽草": {"quantity": 41422, "stack_count": 1},
+        "蜂窝": {"quantity": 130, "stack_count": 1},
+    }
+
+    before, after, filled = desktop.zero_fill_missing_sides(
+        rows, ["雪菇", "幽幽草", "蜂窝"], desired_before, desired_after
+    )
+
+    assert filled == {"雪菇", "幽幽草"}
+    assert after["雪菇"] == {"quantity": 0, "stack_count": 0}
+    assert before["幽幽草"] == {"quantity": 0, "stack_count": 0}
+    # changed 行两侧保持原值，未被覆盖。
+    assert before["蜂窝"] == {"quantity": 100, "stack_count": 1}
+    assert after["蜂窝"] == {"quantity": 130, "stack_count": 1}
+    # 原始入参未被修改。
+    assert "雪菇" not in desired_after
+    assert "幽幽草" not in desired_before
+
+
+def test_zero_fill_missing_sides_ignores_already_filled() -> None:
+    rows = [
+        {"material_id": "A", "kind": "unmatched", "before": None, "after": 5},
+        {"material_id": "B", "kind": "unmatched", "before": None, "after": 7},
+    ]
+    before, after, filled = desktop.zero_fill_missing_sides(
+        rows, ["A", "B"],
+        {"B": {"quantity": 9, "stack_count": 1}},  # B 缺失侧已有值，不覆盖
+        {"A": {"quantity": 5, "stack_count": 1}, "B": {"quantity": 7, "stack_count": 1}},
+    )
+    assert filled == {"A"}
+    assert before["A"] == {"quantity": 0, "stack_count": 0}
+    assert before["B"]["quantity"] == 9
+
+
 def test_format_count_groups_by_thousands() -> None:
-    assert desktop.format_count(0) == "0"
     assert desktop.format_count(999) == "999"
     assert desktop.format_count(1000) == "1,000"
     assert desktop.format_count(1000000) == "1,000,000"

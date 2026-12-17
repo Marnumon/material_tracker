@@ -85,6 +85,7 @@ def _snapshot_from_payload(
         failure_reason=str(payload.get("failure_reason", "")),
         resolution_notes=[str(item) for item in resolution_notes] if isinstance(resolution_notes, list) else [],
         ignored_count=_int(payload.get("ignored_count", 0)),
+        empty_round=bool(payload.get("empty_round", False)),
     )
 
 

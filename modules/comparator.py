@@ -99,6 +99,22 @@ def compare_snapshots(
 
     before_map = _quantity_map(before)
     after_map = _quantity_map(after)
+
+    # 轮次级空背包（用户显式声明该轮背包为空）与材料级漏检必须分开：
+    # - 空轮次由 analyze 读取声明后标 empty_round=True，代表用户确认该轮
+    #   背包确实为空，这里把另一侧材料在该侧补 0，算出真实采集量 / 消耗量。
+    # - 材料级漏检（两侧都有截图、某材料只识别到一侧）仍按下面的 unmatched
+    #   处理，绝不把缺失当 0——截图证据无法证明某材料真的归零。
+    empty_notes: list[str] = []
+    if before.empty_round and after_map:
+        for material_id in after_map:
+            before_map.setdefault(material_id, 0)
+        empty_notes.append("采集前已声明空背包，按 0 计算采集量")
+    if after.empty_round and before_map:
+        for material_id in before_map:
+            after_map.setdefault(material_id, 0)
+        empty_notes.append("采集后已声明空背包，按 0 计算消耗量")
+
     # 单边缺失一律不计算变化，无论缺失侧标成 complete 还是 needs_review。
     # 从截图证据无法证明某材料真的归零——数量为 0 的材料不会在背包界面显示
     # 卡片，「没识别出来」既可能是真用光，也可能是漏检/误判成非采集物。快照
@@ -177,7 +193,7 @@ def compare_snapshots(
             else STATUS_OK
         )
     result.completeness = "needs_review" if review else "complete"
-    reasons: list[str] = []
+    reasons: list[str] = list(empty_notes)
     if before.completeness == "needs_review" or after.completeness == "needs_review":
         reasons.append("快照含待复核项，差值需人工复核")
     if result.unmatched:

@@ -105,6 +105,54 @@ def test_single_side_never_becomes_zero_even_when_missing_side_complete() -> Non
     assert "缺失不等于 0" in result.failure_reason
 
 
+def test_declared_empty_before_counts_after_as_zero() -> None:
+    """采集前整轮无截图（empty_round）：AFTER 材料按 0 起算，全为采集量。"""
+    before = _snapshot("t1", "before", {})
+    before.empty_round = True
+    after = _snapshot("t1", "after", {"蜂窝": (130, 1), "睡铃": (20, 1)})
+
+    result = comparator.compare_snapshots(before, after)
+
+    assert [(d.material_id, d.delta) for d in result.increased] == [
+        ("蜂窝", 130), ("睡铃", 20)
+    ]
+    assert result.decreased == []
+    assert result.unmatched == []
+    assert result.completeness == "complete"
+    assert "空背包" in result.failure_reason
+
+
+def test_declared_empty_after_counts_before_as_zero() -> None:
+    """采集后整轮无截图（empty_round）：BEFORE 材料按 0 结算，全为消耗量。"""
+    before = _snapshot("t1", "before", {"蜂窝": (100, 1), "睡铃": (50, 1)})
+    after = _snapshot("t1", "after", {})
+    after.empty_round = True
+
+    result = comparator.compare_snapshots(before, after)
+
+    assert [(d.material_id, d.delta) for d in result.decreased] == [
+        ("蜂窝", -100), ("睡铃", -50)
+    ]
+    assert result.increased == []
+    assert result.unmatched == []
+    assert result.completeness == "complete"
+
+
+def test_empty_round_and_material_gap_still_differ() -> None:
+    """empty_round 只作用于整轮缺失；两侧都有图时的材料漏检仍走 unmatched。"""
+    before = _snapshot("t1", "before", {"蜂窝": (100, 1)})
+    before.empty_round = True
+    after = _snapshot("t1", "after", {"睡铃": (30, 1)})
+    # 两侧都有截图：空背包标记不应生效，仍按材料级缺失处理。
+    before.empty_round = False
+
+    result = comparator.compare_snapshots(before, after)
+    assert result.net == []
+    assert {(u.material_id, u.present_in) for u in result.unmatched} == {
+        ("蜂窝", "before"), ("睡铃", "after")
+    }
+
+
 def test_quantity_jump_flagged_even_when_snapshots_complete() -> None:
     """大数放大被标突变待复核；两轮都 complete 也触发整体 needs_review。"""
     before = _snapshot("t1", "before", {"睡铃": (22818, 1), "蜂窝": (1000, 1)})

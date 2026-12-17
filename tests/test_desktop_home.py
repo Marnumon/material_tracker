@@ -33,15 +33,20 @@ def test_infer_task_status_requires_materials_all_confirmed() -> None:
     assert desktop.infer_task_status(
         old_state, True, True, True, materials_all_confirmed=True
     ) == desktop.STATUS_DONE
-    # 缺任一证据都不能判完成，即使材料全已确认。
+    # 必须两轮都就绪（有截图或声明空背包）+ 有报告 + 材料全确认才完成。
+    # 单侧就绪不再自动放行：另一侧需显式声明空背包才算就绪。
     assert desktop.infer_task_status(
         None, False, True, True, materials_all_confirmed=True
     ) == desktop.STATUS_RUNNING
     assert desktop.infer_task_status(
         None, True, False, True, materials_all_confirmed=True
     ) == desktop.STATUS_RUNNING
+    # 没报告、或两轮都没就绪，都不能判完成。
     assert desktop.infer_task_status(
         None, True, True, False, materials_all_confirmed=True
+    ) == desktop.STATUS_RUNNING
+    assert desktop.infer_task_status(
+        None, False, False, True, materials_all_confirmed=True
     ) == desktop.STATUS_RUNNING
     assert desktop.infer_task_status(None, False, False, False) == desktop.STATUS_RUNNING
 

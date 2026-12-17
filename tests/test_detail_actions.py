@@ -116,13 +116,28 @@ def test_analysis_button_spec_after_report(monkeypatch) -> None:
     assert spec["enabled"] is True
 
 
-def test_analysis_button_spec_missing_frames_and_busy(monkeypatch) -> None:
+def test_analysis_button_spec_requires_both_rounds_ready(monkeypatch) -> None:
+    """两轮都就绪（有截图或声明空背包）才可用；单侧截图不再自动放行。"""
     monkeypatch.setattr(
         desktop,
         "phase_frames",
         lambda _tid, ph: [] if ph == task.PHASE_AFTER else ["frame.png"],
     )
     monkeypatch.setattr(desktop, "has_report", lambda _tid: False)
+    # 只有采集前有截图、采集后既无截图也未声明 -> 不可用（回退自动推断）。
+    monkeypatch.setattr(desktop.empty_backpack, "is_declared", lambda *_a: False)
+    assert desktop.analysis_button_spec("t1")["enabled"] is False
+
+    # 采集后声明空背包 -> 两轮就绪，可用。
+    monkeypatch.setattr(
+        desktop.empty_backpack, "is_declared",
+        lambda _tid, ph: ph == task.PHASE_AFTER,
+    )
+    assert desktop.analysis_button_spec("t1")["enabled"] is True
+
+    # 两轮都没有截图、也没声明则无从分析。
+    monkeypatch.setattr(desktop, "phase_frames", lambda _tid, _ph: [])
+    monkeypatch.setattr(desktop.empty_backpack, "is_declared", lambda *_a: False)
     assert desktop.analysis_button_spec("t1")["enabled"] is False
 
     monkeypatch.setattr(desktop, "phase_frames", lambda _tid, _ph: ["frame.png"])

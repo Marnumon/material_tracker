@@ -114,6 +114,10 @@ class InventorySnapshot:
     # 已由完整帧证据自动消解的残缺观察说明；不影响完整性，但需可审计。
     resolution_notes: list[str] = field(default_factory=list)
     ignored_count: int = 0  # 已确认的非采集物格数（不进入统计，不影响完整性）
+    # 用户显式声明此轮背包为空（截图区「背包为空」按钮），materials 为空但可信。
+    # 与「有截图但漏检某材料」不同：声明空背包可把另一侧材料按 0 参与差值，
+    # 漏检仍走 unmatched，不能当 0。仅当用户声明且该轮无截图时由 analyze 标记。
+    empty_round: bool = False
 
 
 @dataclass
