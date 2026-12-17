@@ -59,10 +59,11 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 DONE = object()
 
 # 资源统一放在 resources/ 下：结算面板图标优先取 material_icons，
-# 缺失时回退到 templates 里的模板图（用户放入同名 webp 即自动覆盖）。
+# 缺失时回退到 templates 里的模板图（用户放入同名 png 即自动覆盖）。
+# material_icons 与 templates 均已统一为 png。
 MATERIAL_ICON_DIR = os.path.join("resources", "material_icons")
 TEMPLATE_ICON_DIR = os.path.join("resources", "templates")
-ICON_EXTS = (".webp", ".png", ".jpg", ".jpeg", ".bmp")
+ICON_EXTS = (".png", ".jpg", ".jpeg", ".bmp")
 # 图标按正方形等比缩放完整显示，行高略大于图标避免上下被裁切。
 ICON_SIZE = 24
 ROW_HEIGHT = 32
@@ -76,7 +77,7 @@ CAPTURE_THUMBS_MIN_HEIGHT = 104
 # 软件窗口图标：取自材料图标里的向阳花，裁掉透明边距后逐帧生成多尺寸 ICO，
 # 覆盖 tkinter 默认羽毛图标；Windows 任务栏取 32px 帧时也能保持清晰。
 APP_ICON_SOURCE = os.path.join(
-    PROJECT_ROOT, "resources", "material_icons", "向阳花.webp"
+    PROJECT_ROOT, "resources", "material_icons", "向阳花.png"
 )
 APP_ICON_FILE = os.path.join(PROJECT_ROOT, "resources", "app_icon.ico")
 
@@ -123,8 +124,8 @@ def material_icon_path(material_id: str, project_root: str | None = None) -> str
     """解析材料图标：resources/material_icons 优先，其次 resources/templates。
 
     material_id 只取 basename，避免任何路径片段穿越到图标目录之外。
-    两处目录都按 ICON_EXTS 顺序探测，因此支持 webp/png/jpg 等格式；
-    用户放入同名 webp 即覆盖模板图作为结算面板图标。
+    两处目录都按 ICON_EXTS 顺序探测，均为 png；
+    放入同名 png 即覆盖模板图作为结算面板图标。
     """
     root = project_root or PROJECT_ROOT
     safe_id = os.path.basename(str(material_id))

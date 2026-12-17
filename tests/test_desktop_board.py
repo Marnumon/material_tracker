@@ -89,17 +89,17 @@ def _make_analysis(
     return analysis_dir
 
 
-def test_material_icon_path_prefers_icon_dir_and_supports_webp(tmp_path, monkeypatch) -> None:
+def test_material_icon_path_prefers_icon_dir_over_templates(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(desktop, "PROJECT_ROOT", str(tmp_path))
     icons = tmp_path / "resources" / "material_icons"
     icons.mkdir(parents=True)
-    (icons / "伞伞菌.webp").write_bytes(b"webp")
+    (icons / "伞伞菌.png").write_bytes(b"png")
     template = tmp_path / "resources" / "templates"
     template.mkdir(parents=True)
     (template / "伞伞菌.png").write_bytes(b"png")
 
-    # 图标目录里的 webp 优先于模板图
-    assert desktop.material_icon_path("伞伞菌") == str(icons / "伞伞菌.webp")
+    # 图标目录里的 png 优先于模板图
+    assert desktop.material_icon_path("伞伞菌") == str(icons / "伞伞菌.png")
     # 图标目录缺失时回退模板图
     (template / "喵喵草.png").write_bytes(b"png")
     assert desktop.material_icon_path("喵喵草") == str(template / "喵喵草.png")

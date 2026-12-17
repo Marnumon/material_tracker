@@ -18,7 +18,7 @@ def test_desktop_app_icon_uses_sunflower() -> None:
 
     import desktop
 
-    assert os.path.basename(desktop.APP_ICON_SOURCE) == "向阳花.webp"
+    assert os.path.basename(desktop.APP_ICON_SOURCE) == "向阳花.png"
     assert os.path.isfile(desktop.APP_ICON_SOURCE)
     assert os.path.isfile(desktop.APP_ICON_FILE)
     with Image.open(desktop.APP_ICON_FILE) as icon:

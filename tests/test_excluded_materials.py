@@ -33,7 +33,7 @@ def test_templates_and_icons_removed() -> None:
     root = desktop.PROJECT_ROOT
     for directory, exts in (
         (os.path.join(root, "resources", "templates"), (".png",)),
-        (os.path.join(root, "resources", "material_icons"), (".webp", ".png")),
+        (os.path.join(root, "resources", "material_icons"), (".png",)),
     ):
         if not os.path.isdir(directory):
             continue
