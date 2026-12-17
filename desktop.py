@@ -852,19 +852,47 @@ def category_net_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
     return totals
 
 
+def _signed_count(value: int) -> str:
+    """带符号的千分位数量文本：正 "+ N"、负 "-N"、零 "0"。"""
+    if value > 0:
+        return "+ " + format_count(value)
+    if value < 0:
+        return "-" + format_count(abs(value))
+    return "0"
+
+
+def _category_color(value: int) -> str:
+    """总览数字配色：增加绿、减少红、零中性灰（与增减方向一致）。"""
+    if value > 0:
+        return COLOR_INCREASE
+    if value < 0:
+        return COLOR_DECREASE
+    return COLOR_MUTED
+
+
 def format_category_summary(totals: dict[str, int]) -> str:
     """生成「[花] X - [矿] Y」文本，数量用 format_count 千分位格式，含正负号。
 
     花在前、矿在后，与材料列表的排列顺序一致。
     """
-    def signed(value: int) -> str:
-        if value > 0:
-            return "+ " + format_count(value)
-        if value < 0:
-            return "-" + format_count(abs(value))
-        return "0"
+    return (
+        f"[花] {_signed_count(_int(totals.get('flower', 0)))} - "
+        f"[矿] {_signed_count(_int(totals.get('ore', 0)))}"
+    )
 
-    return f"[花] {signed(_int(totals.get('flower', 0)))} - [矿] {signed(_int(totals.get('ore', 0)))}"
+
+def category_summary_parts(totals: dict[str, int]) -> list[tuple[str, str]]:
+    """把总览拆成 (文本, 颜色) 分段，供分别着色的 Label 渲染。
+
+    花在前、矿在后；分隔符用中性色，花/矿数值按各自增减方向着色。
+    """
+    flower = _int(totals.get("flower", 0))
+    ore = _int(totals.get("ore", 0))
+    return [
+        (f"[花] {_signed_count(flower)}", _category_color(flower)),
+        ("  -  ", COLOR_MUTED),
+        (f"[矿] {_signed_count(ore)}", _category_color(ore)),
+    ]
 
 
 def zero_fill_missing_sides(
@@ -934,6 +962,50 @@ def apply_inline_quantity(row: dict[str, Any], column: str, value: int) -> dict[
         updated["status"] = "needs_review"
     updated["source"] = "user"
     return updated
+
+
+def modify_material_quantities(
+    before_map: dict[str, dict[str, int]],
+    after_map: dict[str, dict[str, int]],
+    material_id: str,
+    before_raw: str,
+    after_raw: str,
+) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]]:
+    """「修改」弹窗提交：解析两侧输入并更新期望快照，返回新字典副本。
+
+    - 空白输入 -> 该侧保持原值不变（不覆盖、不清空）。
+    - 非负整数 -> 更新该侧数量；原本缺失该侧时新增 quantity 项。
+    - 非法输入（负数/非数字）-> 抛 ValueError，由 UI 提示且不落盘。
+    变化量仍由下游 report_data 重算，这里只产出 before/after 期望快照。
+    """
+    if not material_id:
+        raise ValueError("材料名为空")
+
+    def parse(raw: str) -> int | None:
+        text = str(raw).strip()
+        if not text:
+            return None
+        value = _int(text, -1)
+        if value < 0:
+            raise ValueError(f"数量必须是非负整数：{text!r}")
+        return value
+
+    before_val = parse(before_raw)
+    after_val = parse(after_raw)
+    if before_val is None and after_val is None:
+        raise ValueError("采集前和采集后至少填写一项")
+
+    before = {key: dict(value) for key, value in before_map.items()}
+    after = {key: dict(value) for key, value in after_map.items()}
+    if before_val is not None:
+        before.setdefault(material_id, {"quantity": before_val, "stack_count": 1})[
+            "quantity"
+        ] = before_val
+    if after_val is not None:
+        after.setdefault(material_id, {"quantity": after_val, "stack_count": 1})[
+            "quantity"
+        ] = after_val
+    return before, after
 
 
 def save_board_edits(
@@ -1095,7 +1167,7 @@ class ImageViewer:
 
     - 打开时在屏幕正中央，尺寸自适应图片但不超过屏幕 90%。
     - 滚轮缩放（Windows/Mac 的 MouseWheel，Linux 的 Button-4/5）。
-    - 按住左键拖动图片平移；工具栏提供「适应窗口 / 1:1」。
+    - 按住左键拖动图片平移；打开时自动适配窗口。
     - 图片用 Canvas 承载，缩略图点击时由 DesktopApp 打开本窗口。
     """
 
@@ -1114,13 +1186,7 @@ class ImageViewer:
         self.win.title(title or os.path.basename(path))
         self._center_window()
 
-        # 工具栏
-        bar = tk.Frame(self.win)
-        bar.pack(side="top", fill="x")
-        tk.Button(bar, text="适应窗口", command=self.fit_window).pack(side="left", padx=(8, 4), pady=6)
-        tk.Button(bar, text="1:1", command=self.actual_size).pack(side="left", padx=4, pady=6)
-
-        # 画布承载图片
+        # 画布承载图片（无工具栏，图片占满窗口，顶部不留白）
         self.canvas = tk.Canvas(self.win, bg="#2b2b2b", highlightthickness=0)
         self.canvas.pack(side="top", fill="both", expand=True)
         self._canvas_item = self.canvas.create_image(0, 0, anchor="nw")
@@ -1165,8 +1231,8 @@ class ImageViewer:
         width = self.canvas.winfo_width()
         height = self.canvas.winfo_height()
         if width <= 1 or height <= 1:
-            # 窗口尚未渲染时 canvas 尺寸为 1，退回窗口尺寸（扣工具栏）兜底。
-            width, height = self._win_size[0], max(1, self._win_size[1] - 40)
+            # 窗口尚未渲染时 canvas 尺寸为 1，退回窗口尺寸兜底。
+            width, height = self._win_size
         return (width, height)
 
     def _render(self) -> None:
@@ -1186,15 +1252,6 @@ class ImageViewer:
         self.offset = (
             (cw - self._image.width * self.scale) / 2,
             (ch - self._image.height * self.scale) / 2,
-        )
-        self._render()
-
-    def actual_size(self) -> None:
-        self.scale = 1.0
-        cw, ch = self._canvas_size()
-        self.offset = (
-            (cw - self._image.width) / 2,
-            (ch - self._image.height) / 2,
         )
         self._render()
 
@@ -1737,11 +1794,16 @@ class DesktopApp:
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
 
-        # 材料列表正上方：矿/花本次净变化汇总（仅统计有可靠 delta 的行）。
-        self.category_var = tk.StringVar(value="")
-        ttk.Label(frame, textvariable=self.category_var, font=("", 11, "bold")).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 4)
-        )
+        # 材料列表正上方：花/矿本次净变化汇总，数值按增减方向着色。
+        # 用 tk.Label 而非 ttk.Label：Windows 默认主题下 ttk.Label 的
+        # foreground 常被主题忽略，tk.Label 能保证绿/红/灰着色生效。
+        summary_bar = tk.Frame(frame)
+        summary_bar.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self.category_labels: list[Any] = []
+        for _ in range(3):
+            label = tk.Label(summary_bar, text="", font=("", 13, "bold"))
+            label.pack(side="left")
+            self.category_labels.append(label)
 
         # 行高大于图标尺寸，图标上下留白、完整可见。
         style = ttk.Style()
@@ -1780,18 +1842,22 @@ class DesktopApp:
         bottom = ttk.Frame(self.board_area, padding=(12, 8, 12, 12))
         bottom.grid(row=1, column=0, sticky="ew")
         self.bottom_frame = bottom
-        bottom.columnconfigure(4, weight=1)
+        bottom.columnconfigure(5, weight=1)
 
         self.delete_btn = ttk.Button(bottom, text="删除", command=self._delete_material, state="disabled")
         self.delete_btn.grid(row=0, column=0, padx=(0, 4))
         self.add_btn = ttk.Button(bottom, text="补录材料", command=self._add_material)
         self.add_btn.grid(row=0, column=1, padx=4)
+        self.modify_btn = ttk.Button(
+            bottom, text="修改", command=self._open_modify_dialog, state="disabled"
+        )
+        self.modify_btn.grid(row=0, column=2, padx=4)
         self.confirm_btn = ttk.Button(
             bottom, text="确认", command=self._confirm_selected, state="disabled"
         )
-        self.confirm_btn.grid(row=0, column=2, padx=4)
+        self.confirm_btn.grid(row=0, column=3, padx=4)
         self.confirm_all_btn = ttk.Button(bottom, text="确认全部", command=self._confirm_all)
-        self.confirm_all_btn.grid(row=0, column=3, padx=4)
+        self.confirm_all_btn.grid(row=0, column=4, padx=4)
 
     def _build_add_panel(self, parent: Any, row: int) -> None:
         """补录材料的折叠栏：默认隐藏，展开后点击候选材料直接加入列表。"""
@@ -1988,7 +2054,8 @@ class DesktopApp:
         self.board = None
         if hasattr(self, "add_panel"):
             self._hide_add_panel()
-        self.category_var.set("")
+        for label in self.category_labels:
+            label.configure(text="")
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         if hasattr(self, "empty_placeholder"):
@@ -2000,6 +2067,7 @@ class DesktopApp:
             self.empty_placeholder.grid_configure(row=0, column=0, sticky="nsew")
             self.empty_placeholder.tkraise()
         self.delete_btn.configure(state="disabled")
+        self.modify_btn.configure(state="disabled")
 
     def _render_board(self) -> None:
         assert self.board is not None
@@ -2008,7 +2076,10 @@ class DesktopApp:
             self.table_frame.grid_configure(row=0, column=0, sticky="nsew")
             self.bottom_frame.grid_configure(row=1, column=0, sticky="ew")
         rows = self.board["rows"]
-        self.category_var.set(format_category_summary(category_net_totals(rows)))
+        for label, (text, color) in zip(
+            self.category_labels, category_summary_parts(category_net_totals(rows))
+        ):
+            label.configure(text=text, foreground=color)
         for iid in self.tree.get_children():
             self.tree.delete(iid)
 
@@ -2039,6 +2110,7 @@ class DesktopApp:
             )
 
         self.delete_btn.configure(state="disabled")
+        self.modify_btn.configure(state="disabled")
 
     @staticmethod
     def _qty_text(value: Any) -> str:
@@ -2075,6 +2147,7 @@ class DesktopApp:
         row = self._selected_row()
         state = self.tk.NORMAL if row else self.tk.DISABLED
         self.delete_btn.configure(state=state)
+        self.modify_btn.configure(state=state)
         self.confirm_btn.configure(state=state)
 
     # ---------- 编辑 ----------
@@ -2158,6 +2231,71 @@ class DesktopApp:
                 break
         self._save_now(before, after)
         return True
+
+    def _open_modify_dialog(self) -> None:
+        """「修改」按钮：弹窗编辑选中材料的采集前/采集后数量。
+
+        两个输入框留空表示保持原值不变；确定后走 save_board_edits 保存修正
+        并重算差值，确认状态不受影响。
+        """
+        row = self._selected_row()
+        if row is None or self.board is None or not self.current_task:
+            return
+        tk = self.tk
+        ttk = self.ttk
+
+        win = tk.Toplevel(self.root)
+        win.title("修改材料数量")
+        win.resizable(False, False)
+        width, height = 320, 180
+        screen_w, screen_h = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f"{width}x{height}+{(screen_w - width) // 2}+{(screen_h - height) // 2}")
+        win.bind("<Escape>", lambda _e: win.destroy())
+
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill="both", expand=True)
+        # 材料名（只读显示）
+        name = str(row.get("display") or row["material_id"])
+        ttk.Label(body, text=name, font=("", 11, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10)
+        )
+        ttk.Label(body, text="采集前").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Label(body, text="采集后").grid(row=2, column=0, sticky="w", pady=4)
+        before_var = tk.StringVar(
+            value="" if row.get("before") is None else str(row["before"])
+        )
+        after_var = tk.StringVar(
+            value="" if row.get("after") is None else str(row["after"])
+        )
+        ttk.Entry(body, textvariable=before_var).grid(row=1, column=1, sticky="ew", pady=4)
+        ttk.Entry(body, textvariable=after_var).grid(row=2, column=1, sticky="ew", pady=4)
+        body.columnconfigure(1, weight=1)
+
+        def submit() -> None:
+            desired = self._desired()
+            if desired is None:
+                win.destroy()
+                return
+            before_map, after_map = desired
+            try:
+                new_before, new_after = modify_material_quantities(
+                    before_map, after_map, row["material_id"],
+                    before_var.get(), after_var.get(),
+                )
+            except ValueError as exc:
+                from tkinter import messagebox
+
+                messagebox.showerror("输入有误", str(exc), parent=win)
+                return
+            win.destroy()
+            self._save_now(new_before, new_after)
+
+        actions = ttk.Frame(body)
+        actions.grid(row=3, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(actions, text="取消", command=win.destroy).pack(side="right", padx=(4, 0))
+        ttk.Button(actions, text="确定", command=submit).pack(side="right")
+        win.grab_set()
+        win.focus_set()
 
     def _delete_material(self) -> None:
         row = self._selected_row()

@@ -397,3 +397,36 @@ def test_list_board_tasks_sorted_desc(tmp_path, monkeypatch) -> None:
     _make_analysis(str(tmp_path), "t2")
     tasks = desktop.list_board_tasks(str(tmp_path))
     assert [item["task_id"] for item in tasks] == ["t3", "t2", "t1"]
+
+
+def test_modify_material_quantities_updates_both_sides() -> None:
+    before = {"伞伞菌": {"quantity": 100, "stack_count": 1}}
+    after = {"伞伞菌": {"quantity": 130, "stack_count": 1}}
+    new_before, new_after = desktop.modify_material_quantities(
+        before, after, "伞伞菌", "120", "150"
+    )
+    assert new_before["伞伞菌"]["quantity"] == 120
+    assert new_after["伞伞菌"]["quantity"] == 150
+    # 入参未被改动
+    assert before["伞伞菌"]["quantity"] == 100
+    assert after["伞伞菌"]["quantity"] == 130
+
+
+def test_modify_material_quantities_blank_keeps_original() -> None:
+    """留空表示保持原值，不清空也不当 0；缺失侧留空则不新增。"""
+    before = {"伞伞菌": {"quantity": 100, "stack_count": 1}}
+    after: dict[str, dict[str, int]] = {}
+    new_before, new_after = desktop.modify_material_quantities(
+        before, after, "伞伞菌", "", "80"
+    )
+    assert new_before["伞伞菌"]["quantity"] == 100  # 采集前留空保持原值
+    assert new_after["伞伞菌"]["quantity"] == 80    # 采集后填写则补入
+
+
+def test_modify_material_quantities_rejects_invalid() -> None:
+    for before_raw, after_raw in (("-1", "5"), ("x", "5"), ("", ""), ("3.5", "5")):
+        try:
+            desktop.modify_material_quantities({}, {}, "伞伞菌", before_raw, after_raw)
+        except ValueError:
+            continue
+        raise AssertionError(f"应拒绝：{before_raw!r}/{after_raw!r}")

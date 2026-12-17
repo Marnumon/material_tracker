@@ -72,3 +72,24 @@ def test_summary_splits_by_material_id_not_display_name() -> None:
     # 即便显示名被改（如「矿石A」），只要 material_id 在矿集合内就仍归矿。
     rows = [_changed("黑晶琉璃", 70), _changed("某改名花", 30)]
     assert desktop.format_category_summary(desktop.category_net_totals(rows)) == "[花] + 30 - [矿] + 70"
+
+
+def test_category_summary_parts_color_by_direction() -> None:
+    # 花增加绿、矿减少红；分隔符中性；三段文本拼起来等于整串汇总。
+    parts = desktop.category_summary_parts({"flower": 2000, "ore": -500})
+    assert parts == [
+        ("[花] + 2,000", desktop.COLOR_INCREASE),
+        ("  -  ", desktop.COLOR_MUTED),
+        ("[矿] -500", desktop.COLOR_DECREASE),
+    ]
+    # 分隔符为了 UI 间距用了双空格，忽略空白后应与整串汇总一致。
+    joined = "".join(text for text, _ in parts)
+    assert joined.split() == desktop.format_category_summary(
+        {"flower": 2000, "ore": -500}
+    ).split()
+
+
+def test_category_summary_parts_zero_is_neutral() -> None:
+    parts = desktop.category_summary_parts({"flower": 0, "ore": 0})
+    assert parts[0][1] == desktop.COLOR_MUTED
+    assert parts[2][1] == desktop.COLOR_MUTED
