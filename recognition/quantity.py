@@ -368,13 +368,17 @@ class QuantityRecognizer:
 
     @staticmethod
     def _candidate_quality(matches: list[GlyphMatch]) -> tuple:
-        """候选阈值的质量键：前缀完整优先，其次最弱字形分辨余量。
+        """候选阈值的质量键：前缀完整、数字个数、最弱字形分辨余量。
 
         余量 = 最佳字符分数 - 最强同拓扑竞争字符分数。取最小值，是为了
         避免某个数字在最接近并列的阈值下被误读（例如 2 与 1 只差 0.002
         时读成 1），却因其他数字分数略高而被选中；绝对单字分作为次级，
-        再比较均分、无杂字与数字个数。余量都相同的旧构造（默认 0）会
-        自然回退到按最弱单字分排序。
+        再比较均分与杂字。
+
+        数字个数必须排在余量之前：过高的阈值会把末位数字打碎/滤掉，
+        剩下的数字分辨余量反而更高（如 x3974 被读成 x397），若余量优先
+        就会选中漏字的候选。前缀数字个数相同的候选之间再比较余量。
+        余量都相同的旧构造（默认 0）仍会自然回退到按最弱单字分排序。
         """
         _, prefix, digits, stray = _split_matches(matches)
         has_prefix = 1 if prefix is not None else 0
@@ -387,7 +391,7 @@ class QuantityRecognizer:
             min_score = -1e6
             mean_score = -1e6
             min_margin = -1e6
-        return (has_prefix, min_margin, min_score, mean_score, -len(stray), len(digits))
+        return (has_prefix, len(digits), min_margin, min_score, mean_score, -len(stray))
 
     def recognize(self, card_image: np.ndarray) -> QuantityResult:
         """识别一张卡片的数量；失败时保留状态与原因。

@@ -307,7 +307,7 @@ def test_skips_empty_threshold_candidate_and_still_recognizes(monkeypatch):
 
 
 def test_candidate_quality_prefers_prefix_and_weakest_digit():
-    """候选质量键：前缀完整优先，其次最弱单字分、均分、无杂字与数字个数。"""
+    """候选质量键：前缀完整、数字个数、最弱单字分、均分与无杂字。"""
     from recognition.quantity import GlyphMatch, QuantityRecognizer
 
     quality = QuantityRecognizer._candidate_quality
@@ -329,6 +329,43 @@ def test_candidate_quality_prefers_prefix_and_weakest_digit():
     assert good > stray
     assert good > no_prefix
     assert more > fewer  # 单字分相同时数字更多（少漏一位）优先
+
+
+def test_candidate_quality_prefers_more_digits_over_higher_margin():
+    """高阈值把末位数字滤掉时，剩余数字余量更高也不能压过完整的位数。"""
+    from recognition.quantity import GlyphMatch, QuantityRecognizer
+
+    quality = QuantityRecognizer._candidate_quality
+
+    def matches(items: list[tuple[str, float, float]]) -> list[GlyphMatch]:
+        return [
+            GlyphMatch(char, score, index * 10, margin)
+            for index, (char, score, margin) in enumerate(items)
+        ]
+
+    dropped = quality(
+        matches(
+            [
+                ("x", 0.70, 0.40),
+                ("3", 0.60, 0.30),
+                ("9", 0.55, 0.28),
+                ("7", 0.60, 0.32),
+            ]
+        )
+    )
+    complete = quality(
+        matches(
+            [
+                ("x", 0.70, 0.40),
+                ("3", 0.57, 0.20),
+                ("9", 0.51, 0.15),
+                ("7", 0.58, 0.18),
+                ("4", 0.52, 0.22),
+            ]
+        )
+    )
+
+    assert complete > dropped
 
 
 def test_candidate_quality_prefers_decisive_threshold_over_near_tie():

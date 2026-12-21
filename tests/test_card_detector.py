@@ -374,6 +374,22 @@ def test_card_color_mask_rejects_cold_bright_background() -> None:
     assert mask[1, 1] == 0
 
 
+def test_card_color_mask_rejects_bright_warm_background() -> None:
+    """黄昏/金色场景的高亮暖背景不能并入卡片掩码，否则网格周期会被拉成 2 倍。"""
+    img = np.zeros((10, 10, 3), dtype=np.uint8)
+    img[0, 0] = (224, 237, 243)  # 卡片暖米色（BGR）
+    # 暖金色背景：色相 29 / 饱和度 40，旧阈值会接受，导致背景与卡片连通。
+    img[1, 1] = cv2.cvtColor(np.uint8([[[29, 40, 215]]]), cv2.COLOR_HSV2BGR)[0, 0]
+    # 高饱和暖背景：色相在范围内但饱和度 70 超出收紧后的上限。
+    img[2, 2] = cv2.cvtColor(np.uint8([[[21, 70, 220]]]), cv2.COLOR_HSV2BGR)[0, 0]
+
+    mask = _card_color_mask(img)
+
+    assert mask[0, 0] == 255
+    assert mask[1, 1] == 0
+    assert mask[2, 2] == 0
+
+
 def test_truncated_card_is_flagged_by_same_frame_baseline() -> None:
     """同帧多数卡尺寸一致时，明显变窄的卡应标记为残缺观察。"""
     cards = [
