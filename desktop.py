@@ -35,6 +35,7 @@ from typing import Any, Callable, Iterable
 import history
 import report_data
 from inventory import (
+    analysis_reader,
     corrections,
     display_names,
     empty_backpack,
@@ -47,7 +48,6 @@ from inventory import (
     task,
     task_meta,
 )
-from modules import storage
 
 # 任务面板只有两态：完成 / 进行中（内部稳定值 -> 中文标签）。
 STATUS_DONE = "done"
@@ -136,69 +136,6 @@ def material_icon_path(material_id: str, project_root: str | None = None) -> str
             if os.path.isfile(candidate):
                 return candidate
     return ""
-
-
-def _payload(path: str) -> dict[str, Any] | None:
-    data = storage.load_json(path)
-    if not isinstance(data, dict):
-        return None
-    payload = data.get("payload")
-    return payload if isinstance(payload, dict) else None
-
-
-def _int(value: Any, default: int = 0) -> int:
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
-        return int(value.strip())
-    return default
-
-
-def _material_quantities(payload: dict[str, Any]) -> dict[str, dict[str, int]]:
-    """把快照 payload 转成 {material_id: {quantity, stack_count}}。
-
-    展示层排除名单内的材料（用户认定非采集物）不计入，原始 JSON 不改。
-    """
-    result: dict[str, dict[str, int]] = {}
-    raw = payload.get("materials", {})
-    if not isinstance(raw, dict):
-        return result
-    for key, value in raw.items():
-        if not isinstance(value, dict):
-            continue
-        material_id = str(value.get("material_id") or key)
-        if excluded_materials.is_excluded(material_id):
-            continue
-        result[material_id] = {
-            "quantity": _int(value.get("quantity", 0)),
-            "stack_count": _int(value.get("stack_count", 1), 1),
-        }
-    return result
-
-
-def _read_analysis(
-    analysis_dir: str,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, dict[str, Any] | None] | None:
-    """读取分析结果：优先 report_data.json 的 final，否则回退原始 JSON。"""
-    report_payload = _payload(os.path.join(analysis_dir, "report_data.json"))
-    if isinstance(report_payload, dict) and isinstance(report_payload.get("final"), dict):
-        final = report_payload["final"]
-        before, after, comparison = (
-            final.get("before"),
-            final.get("after"),
-            final.get("comparison"),
-        )
-        if all(isinstance(item, dict) for item in (before, after, comparison)):
-            return before, after, comparison, "report_data", report_payload
-
-    before = _payload(os.path.join(analysis_dir, "before_snapshot.json"))
-    after = _payload(os.path.join(analysis_dir, "after_snapshot.json"))
-    comparison = _payload(os.path.join(analysis_dir, "comparison.json"))
-    if all(isinstance(item, dict) for item in (before, after, comparison)):
-        return before, after, comparison, "raw", None
-    return None
 
 
 def list_board_tasks(tasks_dir: str | None = None) -> list[dict[str, Any]]:
@@ -666,13 +603,13 @@ def load_board(
 ) -> dict[str, Any] | None:
     """构造看板数据：差异行 + 摘要 + 可编辑快照。缺分析结果返回 None。"""
     directory = analysis_dir or paths_for_task(task_id)["analysis_dir"]
-    loaded = _read_analysis(directory)
+    loaded = analysis_reader.read_analysis(directory)
     if loaded is None:
         return None
     before, after, comparison, source, report_payload = loaded
 
-    before_mats = _material_quantities(before)
-    after_mats = _material_quantities(after)
+    before_mats = analysis_reader.material_details(before)
+    after_mats = analysis_reader.material_details(after)
     names = names if names is not None else display_names.load()
 
     applied = [] if not report_payload else report_payload.get("corrections", {}).get("applied", [])
@@ -690,16 +627,16 @@ def load_board(
             continue
         before_qty = before_mats.get(material_id, {}).get("quantity")
         after_qty = after_mats.get(material_id, {}).get("quantity")
-        delta = _int(item.get("delta", 0))
+        delta = analysis_reader.to_int(item.get("delta", 0))
         # 空背包轮次：comparison 已把缺失侧按 0 算进 delta，net 项的 before/
         # after 就是比较时的权威值（0）；但快照里该侧没有材料，展示会变「—」。
         # 用户确认后，用该权威值补齐缺失侧，让「采集前/采集后」列如实显示 0；
         # 未确认时保留「—」表示待核实。只补缺失侧，不覆盖任何已识别的数值。
         if material_id in confirmed_ids:
             if before_qty is None and item.get("before") is not None:
-                before_qty = _int(item.get("before"))
+                before_qty = analysis_reader.to_int(item.get("before"))
             if after_qty is None and item.get("after") is not None:
-                after_qty = _int(item.get("after"))
+                after_qty = analysis_reader.to_int(item.get("after"))
         rows.append(
             {
                 "material_id": material_id,
@@ -721,7 +658,7 @@ def load_board(
         material_id = str(item.get("material_id", ""))
         if not material_id or excluded_materials.is_excluded(material_id):
             continue
-        quantity = _int(item.get("quantity", 0))
+        quantity = analysis_reader.to_int(item.get("quantity", 0))
         present_in = str(item.get("present_in", ""))
         rows.append(
             {
@@ -800,7 +737,7 @@ def format_delta(row: dict[str, Any]) -> str:
     """变化量文本：增加 +N，减少 -N，无法比较显示破折号；数量按千分位逗号分组。"""
     if row.get("kind") == "unmatched" or row.get("delta") is None:
         return "—"
-    delta = _int(row.get("delta", 0))
+    delta = analysis_reader.to_int(row.get("delta", 0))
     if delta > 0:
         return "+" + format_count(delta)
     if delta < 0:
@@ -853,8 +790,8 @@ def category_summary_parts(totals: dict[str, int]) -> list[tuple[str, str]]:
 
     花在前、矿在后；分隔符用中性色，花/矿数值按各自增减方向着色。
     """
-    flower = _int(totals.get("flower", 0))
-    ore = _int(totals.get("ore", 0))
+    flower = analysis_reader.to_int(totals.get("flower", 0))
+    ore = analysis_reader.to_int(totals.get("ore", 0))
     return [
         (f"[花] {_signed_count(flower)}", _category_color(flower)),
         ("  -  ", COLOR_MUTED),
@@ -944,7 +881,7 @@ def modify_material_quantities(
         text = str(raw).strip()
         if not text:
             return None
-        value = _int(text, -1)
+        value = analysis_reader.to_int(text, -1)
         if value < 0:
             raise ValueError(f"数量必须是非负整数：{text!r}")
         return value
@@ -2033,7 +1970,7 @@ class DesktopApp:
     @staticmethod
     def _qty_text(value: Any) -> str:
         # 展示用千分位逗号；双击编辑取的是 row 里的纯整数，不受影响。
-        return "—" if value is None else format_count(_int(value))
+        return "—" if value is None else format_count(analysis_reader.to_int(value))
 
     def _icon_image(self, path: str) -> Any:
         if not path:
@@ -2131,7 +2068,7 @@ class DesktopApp:
 
     def _commit_cell_value(self, row: dict[str, Any], field: str, raw: str) -> bool:
         """校验并提交：只允许非负整数，变化量重算后立即落盘并确认。"""
-        value = _int(raw, -1)
+        value = analysis_reader.to_int(raw, -1)
         if value < 0:
             return False
         desired = self._desired()

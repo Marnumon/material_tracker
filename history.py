@@ -14,44 +14,9 @@ import os
 from datetime import datetime
 from typing import Any
 
-from inventory import excluded_materials, task
-from modules import storage
+from inventory import analysis_reader, excluded_materials, task
 
 DEFAULT_TASKS_DIR = task.TASKS_DIR
-
-
-def _int(value: Any, default: int = 0) -> int:
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
-        return int(value.strip())
-    return default
-
-
-def _payload(path: str) -> dict[str, Any] | None:
-    data = storage.load_json(path)
-    if not isinstance(data, dict):
-        return None
-    payload = data.get("payload")
-    return payload if isinstance(payload, dict) else None
-
-
-def _material_quantities(payload: dict[str, Any]) -> dict[str, int]:
-    """汇总快照数量；展示层排除名单内的材料不计入，原始 JSON 不改。"""
-    result: dict[str, int] = {}
-    raw = payload.get("materials", {})
-    if not isinstance(raw, dict):
-        return result
-    for key, value in raw.items():
-        if not isinstance(value, dict):
-            continue
-        material_id = str(value.get("material_id") or key)
-        if excluded_materials.is_excluded(material_id):
-            continue
-        result[material_id] = _int(value.get("quantity", 0))
-    return result
 
 
 def _sum_quantities(materials: dict[str, int]) -> int:
@@ -65,35 +30,14 @@ def _file_timestamp(path: str) -> str:
         return ""
 
 
-def _read_analysis(
-    analysis_dir: str,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, dict[str, Any] | None] | None:
-    """读取一份分析结果，返回 before/after/comparison、来源与 report_data。"""
-    report_payload = _payload(os.path.join(analysis_dir, "report_data.json"))
-    if isinstance(report_payload, dict) and isinstance(report_payload.get("final"), dict):
-        final = report_payload["final"]
-        before = final.get("before")
-        after = final.get("after")
-        comparison = final.get("comparison")
-        if all(isinstance(item, dict) for item in (before, after, comparison)):
-            return before, after, comparison, "report_data", report_payload
-
-    before = _payload(os.path.join(analysis_dir, "before_snapshot.json"))
-    after = _payload(os.path.join(analysis_dir, "after_snapshot.json"))
-    comparison = _payload(os.path.join(analysis_dir, "comparison.json"))
-    if all(isinstance(item, dict) for item in (before, after, comparison)):
-        return before, after, comparison, "raw", None
-    return None
-
-
 def _summarize_task(task_id: str, analysis_dir: str) -> dict[str, Any] | None:
-    loaded = _read_analysis(analysis_dir)
+    loaded = analysis_reader.read_analysis(analysis_dir)
     if loaded is None:
         return None
     before, after, comparison, source, report_payload = loaded
 
-    before_materials = _material_quantities(before)
-    after_materials = _material_quantities(after)
+    before_materials = analysis_reader.material_quantities(before)
+    after_materials = analysis_reader.material_quantities(after)
     before_total = _sum_quantities(before_materials)
     after_total = _sum_quantities(after_materials)
 

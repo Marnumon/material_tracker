@@ -19,7 +19,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from inventory import corrections
+from inventory import analysis_reader, corrections
 from models.schema import (
     SCHEMA_VERSION,
     InventorySnapshot,
@@ -34,16 +34,6 @@ KIND_REPORT_DATA = "report_data"
 
 def report_data_path(analysis_dir: str) -> str:
     return os.path.join(analysis_dir, REPORT_DATA_FILENAME)
-
-
-def _int(value: Any, default: int = 0) -> int:
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
-        return int(value.strip())
-    return default
 
 
 def _snapshot_from_payload(
@@ -61,8 +51,8 @@ def _snapshot_from_payload(
             material_id = str(value.get("material_id") or key)
             materials[material_id] = MaterialTotal(
                 material_id=material_id,
-                quantity=_int(value.get("quantity", 0)),
-                stack_count=_int(value.get("stack_count", 1), 1),
+                quantity=analysis_reader.to_int(value.get("quantity", 0)),
+                stack_count=analysis_reader.to_int(value.get("stack_count", 1), 1),
             )
 
     observation_ids = payload.get("observation_ids", [])
@@ -73,7 +63,7 @@ def _snapshot_from_payload(
         materials=materials,
         completeness=str(payload.get("completeness", "incomplete")),
         observation_ids=[str(item) for item in observation_ids] if isinstance(observation_ids, list) else [],
-        ignored_stack_count=_int(payload.get("ignored_stack_count", 0)),
+        ignored_stack_count=analysis_reader.to_int(payload.get("ignored_stack_count", 0)),
         failure_reason=str(payload.get("failure_reason", "")),
         resolution_notes=[str(item) for item in resolution_notes] if isinstance(resolution_notes, list) else [],
         empty_round=bool(payload.get("empty_round", False)),
@@ -110,8 +100,8 @@ def _apply_corrections(
         if kind == corrections.TYPE_SET_MATERIAL:
             materials[material_id] = {
                 "material_id": material_id,
-                "quantity": _int(item.get("quantity", 0)),
-                "stack_count": _int(item.get("stack_count", 1), 1),
+                "quantity": analysis_reader.to_int(item.get("quantity", 0)),
+                "stack_count": analysis_reader.to_int(item.get("stack_count", 1), 1),
                 "source": "user",
                 "original": original,
             }
@@ -244,13 +234,8 @@ def save_report_data(task_id: str, analysis_dir: str) -> str | None:
 
 
 def _as_int(value: Any, default: int | None = None) -> int | None:
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
-        return int(value.strip())
-    return default
+    parsed = analysis_reader.parse_optional_int(value)
+    return default if parsed is None else parsed
 
 
 def _normalize_desired(

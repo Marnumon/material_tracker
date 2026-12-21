@@ -9,8 +9,7 @@ import json
 import os
 
 import desktop
-import history
-from inventory import display_names, excluded_materials
+from inventory import analysis_reader, display_names, excluded_materials
 from modules import storage
 
 
@@ -88,7 +87,7 @@ def test_history_counts_exclude_removed_materials() -> None:
     }
     before = {"materials": {"蜂窝": {"material_id": "蜂窝", "quantity": 100}}}
     after = {"materials": {"蜂窝": {"material_id": "蜂窝", "quantity": 140}}}
-    assert history._material_quantities(before) == {}
-    assert history._material_quantities(after) == {}
+    assert analysis_reader.material_quantities(before) == {}
+    assert analysis_reader.material_quantities(after) == {}
     assert excluded_materials.filter_rows(payload["increased"]) == []
     assert excluded_materials.filter_rows(payload["unmatched"]) == []
