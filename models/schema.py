@@ -1,4 +1,4 @@
-"""阶段 0 数据模型草案。
+"""数据模型定义。
 
 仅定义数据结构与 JSON 封装，不含任何识别算法。
 设计约束：
@@ -33,7 +33,7 @@ SEVERITY_LOW = "low"
 
 @dataclass
 class IdentityResult:
-    """材料身份识别结果。OCR 原始文本只作证据，不直接决定 material_id。"""
+    """材料身份识别结果。原始文本只作证据，不直接决定 material_id。"""
 
     material_id: Optional[str] = None
     raw_text: str = ""
@@ -49,24 +49,6 @@ class QuantityResult:
     quantity: Optional[int] = None
     raw_text: str = ""
     confidence: float = 0.0
-    status: str = STATUS_PENDING
-    failure_reason: str = ""
-
-
-@dataclass
-class CardObservation:
-    """单张截图中的一次材料卡片观察。"""
-
-    observation_id: str
-    screenshot_path: str
-    phase: str  # before / after
-    bbox: tuple[int, int, int, int]  # 截图内坐标 (x1, y1, x2, y2)
-    identity: IdentityResult = field(default_factory=IdentityResult)
-    quantity: QuantityResult = field(default_factory=QuantityResult)
-    card_image_path: str = ""
-    stack_id: Optional[str] = None  # 跨截图关联后的堆叠格标识
-    link_confidence: float = 0.0
-    link_status: str = STATUS_PENDING
     status: str = STATUS_PENDING
     failure_reason: str = ""
 
@@ -113,7 +95,6 @@ class InventorySnapshot:
     failure_reason: str = ""
     # 已由完整帧证据自动消解的残缺观察说明；不影响完整性，但需可审计。
     resolution_notes: list[str] = field(default_factory=list)
-    ignored_count: int = 0  # 已确认的非采集物格数（不进入统计，不影响完整性）
     # 用户显式声明此轮背包为空（截图区「背包为空」按钮），materials 为空但可信。
     # 与「有截图但漏检某材料」不同：声明空背包可把另一侧材料按 0 参与差值，
     # 漏检仍走 unmatched，不能当 0。仅当用户声明且该轮无截图时由 analyze 标记。
@@ -124,7 +105,7 @@ class InventorySnapshot:
 class Difference:
     """单种材料的前后变化。
 
-    status=needs_review 且 reason 非空时，表示这项变化幅度异常（疑似 OCR
+    status=needs_review 且 reason 非空时，表示这项变化幅度异常（疑似识别
     误读），数值仍保留但不建议直接采信，需人工复核。
     """
 
@@ -162,17 +143,6 @@ class ComparisonResult:
     unmatched: list[UnmatchedMaterial] = field(default_factory=list)
     completeness: str = "complete"  # complete / incomplete / needs_review
     failure_reason: str = ""
-
-
-@dataclass
-class Task:
-    """一次统计任务，包含 BEFORE 与 AFTER 两轮。"""
-
-    task_id: str
-    created_at: str
-    status: str = STATUS_PENDING
-    before: Optional[CaptureRound] = None
-    after: Optional[CaptureRound] = None
 
 
 def envelope(kind: str, obj: Any) -> dict[str, Any]:

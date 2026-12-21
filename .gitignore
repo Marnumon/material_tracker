@@ -2,11 +2,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .workbuddy/
+.idea/
 
-# 任务截图属于本地采集数据，不进入版本库
-data/tasks/*/before/*.png
-data/tasks/*/after/*.png
-
-# 当前任务指针与断点续跑状态是本地状态，换任务会变化
-data/tasks/current_task.json
-data/tasks/*/run_state.json
+# 任务截图与分析产物属于本地采集数据，整个目录不进入版本库
+data/tasks/

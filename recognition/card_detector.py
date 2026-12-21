@@ -1,4 +1,4 @@
-"""阶段 2：背包材料卡片检测（网格驱动，不依赖固定坐标或固定卡片尺寸）。
+"""背包材料卡片检测（网格驱动，不依赖固定坐标或固定卡片尺寸）。
 
 思路：
 1. 用 Canny 边缘的行列投影找周期性结构，自相关估计行列间距。
@@ -119,8 +119,6 @@ class GridInfo:
     y_lines: list[int]
     x_period: int
     y_period: int
-    x_period_score: float
-    y_period_score: float
 
 
 def _card_color_mask(gray_or_bgr: np.ndarray) -> np.ndarray:
@@ -263,17 +261,18 @@ def _deharmonic(best: int, acf: np.ndarray, lo: int) -> tuple[int, float]:
     return best, best_score
 
 
-def _dominant_period(profile: np.ndarray) -> tuple[int, float]:
-    """用自相关估计主导周期，并对倍频降阶，返回 (周期, score)。"""
+def _dominant_period(profile: np.ndarray) -> int:
+    """用自相关估计主导周期，并对倍频降阶，返回周期。"""
     n = len(profile)
     v = profile.astype(np.float64) - profile.mean()
     lo = max(4, int(n * _MIN_LAG_RATIO))
     hi = min(max(lo + 1, int(n * _MAX_LAG_RATIO)), n - 1)
     acf = np.array([float(np.dot(v[: n - lag], v[lag:]) / (n - lag)) for lag in range(lo, hi)])
     if acf.size == 0:
-        return lo, 0.0
+        return lo
     best = int(np.argmax(acf)) + lo
-    return _deharmonic(best, acf, lo)
+    period, _score = _deharmonic(best, acf, lo)
+    return period
 
 
 def _phase_from_valley(
@@ -323,7 +322,7 @@ def _phase_from_valley(
 
 def _lines_from_profiles(
     edge_profile: np.ndarray, brightness_profile: np.ndarray
-) -> tuple[list[int], int, float]:
+) -> tuple[list[int], int]:
     """用边缘投影估周期、亮度谷定相位生成网格线。
 
     网格线应落在卡片之间的缝隙（亮度谷）。亮度谷本身由图像内容决定，
@@ -331,9 +330,9 @@ def _lines_from_profiles(
     拉到卡片内部图标的强边缘上，反而造成半格错位。
     """
     smoothed_edges = _smooth(edge_profile, len(edge_profile))
-    period, score = _dominant_period(smoothed_edges)
+    period = _dominant_period(smoothed_edges)
     phase = _phase_from_valley(brightness_profile, period)
-    return list(range(phase, len(edge_profile), period)), period, score
+    return list(range(phase, len(edge_profile), period)), period
 
 
 def detect_grid_lines(image: np.ndarray) -> GridInfo:
@@ -347,16 +346,16 @@ def detect_grid_lines(image: np.ndarray) -> GridInfo:
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     xs, ys, px, py = _card_grid_lines(image)
     if xs and ys and px >= 4 and py >= 4:
-        return GridInfo(xs, ys, px, py, 1.0, 1.0)
+        return GridInfo(xs, ys, px, py)
     # 降级：卡片色结构不可辨时，仍用投影法给出可用网格。已知限制：
     # 整幅画面为纯净浅色、浅卡片与背景同色时此路径相位可能受背景影响；
     # 真实背包界面必有深色 UI 面板，浅背景不会铺满全屏，主路径通常生效。
     edges = cv2.Canny(gray, 50, 150)
     brightness_x = gray.mean(axis=0).astype(np.float64)
     brightness_y = gray.mean(axis=1).astype(np.float64)
-    fx, x_period, x_score = _lines_from_profiles(edges.sum(axis=0), brightness_x)
-    fy, y_period, y_score = _lines_from_profiles(edges.sum(axis=1), brightness_y)
-    return GridInfo(fx, fy, x_period, y_period, x_score, y_score)
+    fx, x_period = _lines_from_profiles(edges.sum(axis=0), brightness_x)
+    fy, y_period = _lines_from_profiles(edges.sum(axis=1), brightness_y)
+    return GridInfo(fx, fy, x_period, y_period)
 
 
 def _outer_strong_edge(profile: np.ndarray, start: int, end: int, first: bool) -> int:

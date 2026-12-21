@@ -18,13 +18,10 @@ def test_excluded_ids_are_exactly_the_three() -> None:
     assert excluded_materials.EXCLUDED_MATERIAL_IDS == {"蜂窝", "火焰石", "美愿结晶"}
     for name in ("蜂窝", "火焰石", "美愿结晶"):
         assert excluded_materials.is_excluded(name)
-        assert excluded_materials.filter_id(name) == ""
     assert not excluded_materials.is_excluded("黑晶琉璃")
-    assert excluded_materials.filter_id("黑晶琉璃") == "黑晶琉璃"
 
 
-def test_filter_dict_and_rows() -> None:
-    assert excluded_materials.filter_dict({"蜂窝": 1, "黑晶琉璃": 2}) == {"黑晶琉璃": 2}
+def test_filter_rows() -> None:
     rows = [{"material_id": "火焰石"}, {"material_id": "伞伞菌"}, {"material_id": "美愿结晶"}]
     assert excluded_materials.filter_rows(rows) == [{"material_id": "伞伞菌"}]
 

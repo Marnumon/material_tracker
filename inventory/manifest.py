@@ -1,4 +1,4 @@
-"""阶段 4：采集轮次清单（manifest.json）读写。
+"""采集轮次清单（manifest.json）读写。
 
 每轮采集结束写一份 manifest，记录该轮所有原始截图的路径、尺寸和时间，
 按 schema 封装为 CaptureRound。manifest 只描述"拍了什么"，不覆盖截图本身。

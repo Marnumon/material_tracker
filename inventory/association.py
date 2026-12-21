@@ -1,4 +1,4 @@
-"""阶段 4：跨截图堆叠格关联。
+"""跨截图堆叠格关联。
 
 输入是每个截图里已经识别好的卡片观察（身份 + 数量结果），
 输出是跨帧去重后的堆叠格列表 LinkedStack。
@@ -37,7 +37,6 @@ class CellObservation:
     identity: IdentityResult
     quantity: QuantityResult
     observation_id: str = ""
-    screenshot_path: str = ""
     status: str = STATUS_OK
     failure_reason: str = ""
     truncated: bool = False  # 检测框尺寸异常，疑似被 UI 遮挡/截断
@@ -53,11 +52,9 @@ class FrameLayout:
 
     columns: tuple[int, ...]
     card_width: float
-    card_height: float
     col_period: float
     row_period: float
     image_width: int
-    image_height: int
 
 
 @dataclass
@@ -86,7 +83,6 @@ class LinkedStack:
     source_frames: list[str] = field(default_factory=list)
     observation_ids: list[str] = field(default_factory=list)
     link_status: str = STATUS_OK
-    link_confidence: float = 0.0
     failure_reason: str = ""
     resolution_note: str = ""  # 残缺观察被完整帧证据取代的说明
 
@@ -377,10 +373,7 @@ def associate(
             reasons.append(identity.failure_reason)
         if qty_conflict:
             reasons.append(quantity.failure_reason)
-        # 单帧观察没有跨帧证据；多帧观察的置信度取合并后字段的最小值。
-        link_confidence = (
-            0.0 if len(members) == 1 else round(min(identity.confidence, quantity.confidence), 4)
-        )
+        # 单帧观察没有跨帧证据。
         link_status = (
             STATUS_NEEDS_REVIEW if (id_conflict or qty_conflict) else STATUS_OK
         )
@@ -414,7 +407,6 @@ def associate(
                     cell.observation_id for _, cell in members if cell.observation_id
                 ],
                 link_status=link_status,
-                link_confidence=link_confidence,
                 failure_reason="；".join(reasons),
                 resolution_note=resolution_note,
             )

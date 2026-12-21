@@ -20,17 +20,6 @@ def is_excluded(material_id: Any) -> bool:
     return str(material_id) in EXCLUDED_MATERIAL_IDS
 
 
-def filter_id(value: Any) -> str:
-    """规范化 material_id：排除项返回空串，其余返回原字符串。"""
-    key = str(value)
-    return "" if key in EXCLUDED_MATERIAL_IDS else key
-
-
-def filter_dict(materials: dict[str, Any]) -> dict[str, Any]:
-    """过滤 {material_id: ...} 形式的映射，排除名单内的键。"""
-    return {key: value for key, value in materials.items() if not is_excluded(key)}
-
-
 def filter_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """过滤带 material_id 字段的行列表（comparison 的 net/unmatched 等）。"""
     return [row for row in rows if not is_excluded(row.get("material_id", ""))]

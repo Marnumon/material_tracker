@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import queue
 
 import desktop
 from inventory import manifest, run_state, task
@@ -42,37 +41,6 @@ def test_status_text_reports_state_and_manifest(tmp_path, monkeypatch) -> None:
 def test_status_text_without_current_task(monkeypatch) -> None:
     monkeypatch.setattr(task, "read_current_task_id", lambda: None)
     assert "当前没有任务" in desktop.status_text()
-
-
-def test_execute_captures_output_and_done() -> None:
-    output: "queue.Queue[object]" = queue.Queue()
-
-    def work(value: int) -> int:
-        print(f"处理 {value}")
-        return value + 1
-
-    assert desktop.execute("测试", work, (1,), output) == 2
-    items = []
-    while not output.empty():
-        items.append(output.get())
-    assert items[0] == "\n>>> 测试\n"
-    assert any("处理 1" in str(item) for item in items)
-    assert any("完成" in str(item) for item in items)
-    assert items[-1] is desktop.DONE
-
-
-def test_execute_captures_exception() -> None:
-    output: "queue.Queue[object]" = queue.Queue()
-
-    def broken() -> None:
-        raise ValueError("故意失败")
-
-    assert desktop.execute("失败测试", broken, (), output) is None
-    items = []
-    while not output.empty():
-        items.append(str(output.get()))
-    assert any("ValueError: 故意失败" in item for item in items)
-    assert items[-1].startswith("<object object at")
 
 
 def test_main_check_does_not_create_window(tmp_path, monkeypatch, capsys) -> None:

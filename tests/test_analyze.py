@@ -38,7 +38,6 @@ def _round(
     return RoundAnalysis(
         snapshot=snapshot,
         frame_count=frame_count,
-        frame_counts=[1] * frame_count,
         raw_observation_count=frame_count * 10,
         stack_count=len(data),
         overlap_count=max(0, frame_count - 1),
@@ -293,7 +292,6 @@ def test_shared_pipeline_dedups_overlap(monkeypatch) -> None:
         cells = [
             CellObservation(
                 observation_id=f"{path}-r{row}c{col}",
-                screenshot_path=path,
                 row=row,
                 col=col,
                 identity=IdentityResult(material_id="蜂窝", confidence=0.9, status=STATUS_OK),

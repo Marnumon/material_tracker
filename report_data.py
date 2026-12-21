@@ -36,14 +36,6 @@ def report_data_path(analysis_dir: str) -> str:
     return os.path.join(analysis_dir, REPORT_DATA_FILENAME)
 
 
-def _load_payload(path: str) -> dict[str, Any] | None:
-    data = storage.load_json(path)
-    if not isinstance(data, dict):
-        return None
-    payload = data.get("payload")
-    return payload if isinstance(payload, dict) else None
-
-
 def _int(value: Any, default: int = 0) -> int:
     if isinstance(value, bool):
         return default
@@ -84,7 +76,6 @@ def _snapshot_from_payload(
         ignored_stack_count=_int(payload.get("ignored_stack_count", 0)),
         failure_reason=str(payload.get("failure_reason", "")),
         resolution_notes=[str(item) for item in resolution_notes] if isinstance(resolution_notes, list) else [],
-        ignored_count=_int(payload.get("ignored_count", 0)),
         empty_round=bool(payload.get("empty_round", False)),
     )
 
@@ -395,23 +386,4 @@ def save_board_edits(
         "invalid": fix.get("invalid", []),
         "corrections_path": corrections_path,
         "report_data_path": data_path,
-    }
-
-
-def reset_report_corrections(task_id: str, analysis_dir: str) -> dict[str, Any]:
-    """清除全部用户修正并重建 report_data（不生成 html）。"""
-    path = corrections.save_corrections(task_id, analysis_dir, [])
-    if not path:
-        return {"ok": False, "errors": ["corrections.json 写入失败"]}
-    data_path = save_report_data(task_id, analysis_dir)
-    if not data_path:
-        return {"ok": False, "errors": ["report_data.json 重建失败"]}
-    return {
-        "ok": True,
-        "errors": [],
-        "corrections_path": path,
-        "report_data_path": data_path,
-        "applied": [],
-        "skipped": [],
-        "invalid": [],
     }

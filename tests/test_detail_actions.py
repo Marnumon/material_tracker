@@ -13,30 +13,6 @@ def test_capture_button_label() -> None:
     assert desktop.capture_button_label(True) == "结束截图"
 
 
-def test_finish_capture_hotkey_sends_ctrl_alt_enter(monkeypatch) -> None:
-    from pynput import keyboard
-
-    events: list[str] = []
-
-    class FakeController:
-        def press(self, key: object) -> None:
-            events.append("press:" + str(key))
-
-        def release(self, key: object) -> None:
-            events.append("release:" + str(key))
-
-    monkeypatch.setattr(keyboard, "Controller", FakeController)
-    desktop.finish_capture_hotkey()
-    assert events == [
-        "press:" + str(keyboard.Key.ctrl),
-        "press:" + str(keyboard.Key.alt),
-        "press:" + str(keyboard.Key.enter),
-        "release:" + str(keyboard.Key.enter),
-        "release:" + str(keyboard.Key.alt),
-        "release:" + str(keyboard.Key.ctrl),
-    ]
-
-
 def test_other_capture_phase() -> None:
     assert desktop.other_capture_phase(task.PHASE_BEFORE) == task.PHASE_AFTER
     assert desktop.other_capture_phase(task.PHASE_AFTER) == task.PHASE_BEFORE

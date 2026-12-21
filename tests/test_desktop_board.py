@@ -267,13 +267,10 @@ def test_load_board_rows_follow_inventory_order(tmp_path) -> None:
     ]
 
 
-def test_format_delta_and_color() -> None:
+def test_format_delta() -> None:
     assert desktop.format_delta({"kind": "changed", "delta": 30}) == "+30"
     assert desktop.format_delta({"kind": "changed", "delta": -5}) == "-5"
     assert desktop.format_delta({"kind": "unmatched", "delta": None}) == "—"
-    assert desktop.row_color({"kind": "changed", "delta": 30}) == desktop.COLOR_INCREASE
-    assert desktop.row_color({"kind": "changed", "delta": -5}) == desktop.COLOR_DECREASE
-    assert desktop.row_color({"kind": "unmatched", "delta": None}) == desktop.COLOR_UNMATCHED
 
 
 def test_apply_inline_quantity_recomputes_delta() -> None:

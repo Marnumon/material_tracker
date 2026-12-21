@@ -28,7 +28,6 @@ def _snapshot_payload(phase: str, wood: int, ghost: bool = False) -> dict:
         "ignored_stack_count": 0,
         "failure_reason": "",
         "resolution_notes": [],
-        "ignored_count": 0,
     }
 
 
@@ -214,7 +213,6 @@ def test_analyze_generates_report_data(tmp_path, monkeypatch) -> None:
         return RoundAnalysis(
             snapshot=snapshot,
             frame_count=2,
-            frame_counts=[1, 1],
             raw_observation_count=2,
             stack_count=1,
             overlap_count=0,

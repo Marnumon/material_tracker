@@ -1,4 +1,4 @@
-"""骨架阶段冒烟测试：验证各模块与 main 入口可以正常 import。"""
+"""冒烟测试：验证各模块与 main 入口可以正常 import。"""
 
 
 def test_modules_importable() -> None:

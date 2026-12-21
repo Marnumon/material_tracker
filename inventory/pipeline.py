@@ -4,8 +4,7 @@
 本模块只做编排，不实现识别算法；所有失败/待复核状态都通过快照的
 completeness 与 failure_reason 保留，不把缺口当成 0。
 
-analyze.py（业务入口）与 experiments/verify_stage4.py（验证脚本）
-共用这里的逻辑，避免两处实现漂移。
+analyze.py（业务入口）直接调用这里的逻辑，具体识别算法在 recognition/ 中。
 """
 
 from __future__ import annotations
@@ -48,7 +47,6 @@ class RoundAnalysis:
 
     snapshot: InventorySnapshot
     frame_count: int
-    frame_counts: list[int]
     raw_observation_count: int
     stack_count: int
     overlap_count: int
@@ -69,15 +67,6 @@ def _median_card_width(cards: list[Any]) -> float | None:
     if not widths:
         return None
     return float(median(widths))
-
-
-def _median_card_height(cards: list[Any]) -> float:
-    heights = sorted(
-        float(card.bbox[3] - card.bbox[1])
-        for card in cards
-        if card.bbox[3] > card.bbox[1]
-    )
-    return float(median(heights)) if heights else 0.0
 
 
 def frame_from_image(
@@ -199,12 +188,9 @@ def frame_from_image(
         card_width=float(card_width)
         if card_width is not None
         else float(_median_card_width([card for card, *_ in raw_entries]) or 0.0),
-        card_height=_median_card_height(ok_cards)
-        or _median_card_height([card for card, *_ in raw_entries]),
         col_period=float(grid.x_period) if grid is not None else 0.0,
         row_period=float(grid.y_period) if grid is not None else 0.0,
         image_width=int(width),
-        image_height=int(height),
     )
 
     cells: list[CellObservation] = []
@@ -218,7 +204,6 @@ def frame_from_image(
                 identity=identity_result,
                 quantity=quantity_result,
                 observation_id=f"{Path(path).stem}-r{row}c{col}",
-                screenshot_path=path,
                 status=STATUS_OK,
                 truncated=truncated,
                 truncation_reason="；".join(reasons),
@@ -265,7 +250,6 @@ def analyze_round(
     return RoundAnalysis(
         snapshot=snapshot,
         frame_count=len(frames),
-        frame_counts=[len(frame.cells) for frame in frames],
         raw_observation_count=raw_count,
         stack_count=len(stacks),
         overlap_count=sum(1 for stack in stacks if len(stack.source_frames) > 1),

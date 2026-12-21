@@ -1,4 +1,4 @@
-"""阶段4快照构建测试：合成堆叠格，验证汇总与完整性。"""
+"""快照构建测试：合成堆叠格，验证汇总与完整性。"""
 
 from models.schema import (
     STATUS_FAILED,

@@ -185,7 +185,6 @@ def test_build_task_rows_name_is_raw_task_id(tmp_path, monkeypatch) -> None:
 
 
 def test_build_command_variants() -> None:
-    assert "--restart" in desktop.build_command("new")
     assert "--phase" in desktop.build_command("capture_before", "t1")
     assert "before" in desktop.build_command("capture_before", "t1")
     assert "after" in desktop.build_command("capture_after", None)
@@ -200,22 +199,14 @@ def test_build_command_rejects_unknown_kind() -> None:
     raise AssertionError("未知动作应报错")
 
 
-def test_mark_confirmed_and_clear(tmp_path, monkeypatch) -> None:
+def test_clear_confirmation_resets_status(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(task, "TASKS_DIR", str(tmp_path))
-    run_state.set_status("t1", run_state.STATUS_REPORT_READY, "报告已生成")
-    assert not run_state.is_confirmed(run_state.load("t1"))
-
-    run_state.mark_confirmed("t1")
-    state = run_state.load("t1")
-    assert state is not None
-    assert run_state.is_confirmed(state)
-    assert state["status"] == run_state.STATUS_DONE
-
+    run_state.set_status("t1", run_state.STATUS_DONE, "已完成")
     run_state.clear_confirmation("t1")
     state = run_state.load("t1")
     assert state is not None
-    assert not run_state.is_confirmed(state)
     assert state["status"] == run_state.STATUS_ANALYZING
+    assert "confirmed_at" not in state
 
 
 def test_clear_confirmation_without_state_is_noop(tmp_path, monkeypatch) -> None:

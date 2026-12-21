@@ -1,9 +1,9 @@
-"""阶段 3：材料身份识别（图标模板匹配）。
+"""材料身份识别（图标模板匹配）。
 
 约定：
 - material_id 直接使用 ``resources/templates/`` 下模板文件的中文文件名（不含扩展名）：
   用户已确认该命名由本人维护，作为稳定材料 id。
-- 身份不由 OCR 文字决定；OCR 只负责数量条文字。这里只做图像匹配。
+- 身份只由图标模板匹配决定，不依赖文字识别。
 - 模板库已覆盖全部采集物：分数低于 review 阈值的卡片判为 not_material
   （非采集物，如药瓶），不进入统计、不算识别失败；只有图像为空等真正
   错误才标 failed。
@@ -86,8 +86,7 @@ def imread_unicode(path: str, flags: int = cv2.IMREAD_COLOR) -> np.ndarray | Non
 def load_templates(directory: str) -> list[tuple[str, np.ndarray]]:
     """加载目录下所有图片模板。
 
-    返回 ``(material_id, BGR 图像)`` 列表。material_id 为文件名主干；
-    ``data/extracted_templates/`` 等临时图片不在该目录中，不会被加载。
+    返回 ``(material_id, BGR 图像)`` 列表。material_id 为文件名主干。
     """
     paths: list[str] = []
     for ext in ("png", "jpg", "jpeg", "bmp"):

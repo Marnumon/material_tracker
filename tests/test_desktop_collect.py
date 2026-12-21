@@ -36,8 +36,6 @@ def test_create_new_task_initializes_state_and_current(isolated) -> None:
     state = run_state.load(task_id)
     assert state is not None
     assert state["status"] == run_state.STATUS_WAITING_BEFORE
-    # 新任务还没有报告 -> 采集模式
-    assert desktop.detail_mode(task_id) == "collect"
 
 
 def test_create_new_task_avoids_same_second_collision(isolated) -> None:
@@ -135,16 +133,3 @@ def test_capture_done_token_roundtrip() -> None:
     assert desktop.is_capture_done(token) == task.PHASE_AFTER
     assert desktop.is_capture_done("普通日志") is None
     assert desktop.is_capture_done(desktop.DONE) is None
-
-
-def test_detail_mode_switches_when_report_exists(isolated, monkeypatch) -> None:
-    task_id = desktop.create_new_task(datetime(2026, 12, 13, 15, 30, 0))
-    assert desktop.detail_mode(task_id) == "collect"
-    analysis_dir = desktop.paths_for_task(task_id)["analysis_dir"]
-    import os
-
-    os.makedirs(analysis_dir, exist_ok=True)
-    with open(os.path.join(analysis_dir, "comparison.json"), "w", encoding="utf-8") as handle:
-        handle.write("{}")
-    assert desktop.detail_mode(task_id) == "board"
-    assert desktop.has_report(task_id) is True

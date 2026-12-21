@@ -1,4 +1,4 @@
-"""阶段4跨截图关联测试：全部用合成观察对象，不依赖真实截图。"""
+"""跨截图关联测试：全部用合成观察对象，不依赖真实截图。"""
 
 from models.schema import IdentityResult, QuantityResult, STATUS_OK
 from inventory import CellObservation, FrameCells, FrameLayout, associate, estimate_row_offset
@@ -300,11 +300,9 @@ def _layout(
     return FrameLayout(
         columns=tuple(columns),
         card_width=card_width,
-        card_height=176.0,
         col_period=col_period,
         row_period=row_period,
         image_width=image_width,
-        image_height=1080,
     )
 
 

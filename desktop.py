@@ -11,7 +11,7 @@ corrections.json（原始识别 JSON 与截图一律不动），不会自动确�
 点「确认全部」、或双击状态列，才会写入 material_confirmations.json。
 底部按钮在分析前为「开始分析」，出报告后变「重新分析」，重跑会清空旧修正与旧确认。
 
-业务能力仍由 run.py / main.py / analyze.py 提供，
+业务能力仍由 main.py / analyze.py 提供，
 本模块只负责任务面板、看板渲染与编辑交互。
 
 用法：
@@ -30,7 +30,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import traceback
 from typing import Any, Callable, Iterable
 
 import history
@@ -115,7 +114,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def paths_for_task(task_id: str) -> dict[str, str]:
-    """返回某任务的分析目录（html 报告/历史页已移除，不再返回其路径）。"""
+    """返回某任务的分析目录。"""
     analysis_dir = os.path.join(task.task_directory(task_id), "analysis")
     return {"analysis_dir": analysis_dir}
 
@@ -470,11 +469,6 @@ def has_report(task_id: str) -> bool:
     return os.path.isfile(os.path.join(analysis_dir, "comparison.json"))
 
 
-def detail_mode(task_id: str) -> str:
-    """按报告判定材料区状态（左侧截图区始终显示，与此无关）。"""
-    return "board" if has_report(task_id) else "collect"
-
-
 def capture_button_label(running: bool) -> str:
     """截图按钮文案：运行中给「结束截图」作为快捷键之外的结束入口。"""
     return "结束截图" if running else "开始截图"
@@ -490,23 +484,6 @@ def empty_backpack_button_state(has_frames: bool, declared: bool) -> tuple[str, 
     if declared:
         return "背包已空", True
     return "背包为空", False
-
-
-def finish_capture_hotkey() -> None:
-    """合成 Ctrl+Alt+Enter（保留给快捷键场景）。
-
-    注意：Windows 下 pynput 合成按键不会被子进程的 GlobalHotKeys 捕获，
-    所以 UI 的「结束截图」按钮不走这里，而是 stop_capture_process 直接终止进程。
-    """
-    from pynput import keyboard
-
-    controller = keyboard.Controller()
-    controller.press(keyboard.Key.ctrl)
-    controller.press(keyboard.Key.alt)
-    controller.press(keyboard.Key.enter)
-    controller.release(keyboard.Key.enter)
-    controller.release(keyboard.Key.alt)
-    controller.release(keyboard.Key.ctrl)
 
 
 def stop_capture_process(proc: Any, task_id: str, phase: str) -> bool:
@@ -871,17 +848,6 @@ def _category_color(value: int) -> str:
     return COLOR_MUTED
 
 
-def format_category_summary(totals: dict[str, int]) -> str:
-    """生成「[花] X - [矿] Y」文本，数量用 format_count 千分位格式，含正负号。
-
-    花在前、矿在后，与材料列表的排列顺序一致。
-    """
-    return (
-        f"[花] {_signed_count(_int(totals.get('flower', 0)))} - "
-        f"[矿] {_signed_count(_int(totals.get('ore', 0)))}"
-    )
-
-
 def category_summary_parts(totals: dict[str, int]) -> list[tuple[str, str]]:
     """把总览拆成 (文本, 颜色) 分段，供分别着色的 Label 渲染。
 
@@ -929,14 +895,6 @@ def zero_fill_missing_sides(
             after[material_id] = {"quantity": 0, "stack_count": 0}
             filled.add(material_id)
     return before, after, filled
-
-
-def row_color(row: dict[str, Any]) -> str:
-    """按用户约定：增加绿、减少红、无法比较橙。"""
-    if row.get("kind") == "unmatched" or row.get("delta") is None:
-        return COLOR_UNMATCHED
-    delta = _int(row.get("delta", 0))
-    return COLOR_INCREASE if delta > 0 else COLOR_DECREASE
 
 
 def apply_inline_quantity(row: dict[str, Any], column: str, value: int) -> dict[str, Any]:
@@ -1062,50 +1020,11 @@ def status_text(task_id: str | None = None) -> str:
     return "\n".join(lines)
 
 
-class QueueWriter:
-    """把 print 输出转发到线程安全队列。"""
-
-    def __init__(self, output: "queue.Queue[Any]") -> None:
-        self.output = output
-
-    def write(self, text: str) -> None:
-        if text:
-            self.output.put(text)
-
-    def flush(self) -> None:
-        return None
-
-
-def execute(
-    label: str,
-    func: Callable[..., Any],
-    args: tuple[Any, ...] = (),
-    output: "queue.Queue[Any] | None" = None,
-) -> Any:
-    """在调用线程执行一个业务入口，并把输出与结束信号写入队列。"""
-    target = output if output is not None else queue.Queue()
-    target.put(f"\n>>> {label}\n")
-    try:
-        with contextlib.redirect_stdout(QueueWriter(target)), contextlib.redirect_stderr(
-            QueueWriter(target)
-        ):
-            result = func(*args)
-        target.put(f"<<< {label} 完成（结果：{result}）\n")
-        return result
-    except Exception:
-        target.put(f"<<< {label} 失败：\n{traceback.format_exc()}\n")
-        return None
-    finally:
-        target.put(DONE)
-
-
 # ---- 子进程管理（stop 需要能立即终止正在采集的进程）----
 def build_command(kind: str, task_id: str | None = None) -> list[str]:
-    """根据动作生成子进程 argv。kind: new/capture_before/capture_after/analyze。"""
+    """根据动作生成子进程 argv。kind: capture_before/capture_after/analyze。"""
     py = sys.executable
     root = PROJECT_ROOT
-    if kind in ("new", "run"):
-        return [py, os.path.join(root, "run.py"), "--restart"]
     if kind == "capture_before":
         args = [py, os.path.join(root, "main.py"), "--phase", "before"]
         if task_id:
@@ -1323,7 +1242,6 @@ class DesktopApp:
         self.current_task: str | None = None
         self.board: dict[str, Any] | None = None
         self.proc: subprocess.Popen | None = None
-        self.proc_task: str | None = None
         self.capture_procs: dict[str, subprocess.Popen] = {}
         self._capture_buttons: dict[str, Any] = {}
         self._page: str = "home"
@@ -1905,7 +1823,6 @@ class DesktopApp:
             add="+",
         )
         self.empty_placeholder = placeholder
-        self.empty_label = label
         placeholder.grid_remove()
 
     def _refresh_empty_placeholder_layout(self) -> None:
@@ -2501,7 +2418,6 @@ class DesktopApp:
                 continue
             if item is DONE:
                 self.proc = None
-                self.proc_task = None
                 self._set_busy(False)
                 self._refresh_task_list()
                 if self.current_task:
@@ -2532,7 +2448,6 @@ class DesktopApp:
             self._append_status(f"启动失败：{exc}")
             return
         self.proc = proc
-        self.proc_task = task_id
         self._set_busy(True)
         self._append_status(f"正在执行：{label}（PID {proc.pid}）")
         threading.Thread(

@@ -13,8 +13,7 @@
     }
 未列出的 material_id 一律原样显示；缺失/损坏/非法项不会中断报告生成。
 
-用户维护方式：直接编辑 JSON；也可用 ensure_template() 从 templates/ 的
-文件名生成一个"键=值"的初始模板，再按需改值。
+用户维护方式：直接编辑 JSON；未配置的材料按原 material_id 显示。
 """
 
 from __future__ import annotations
@@ -61,50 +60,3 @@ def display_name(material_id: Any, names: dict[str, str] | None = None) -> str:
     if names and key in names:
         return names[key]
     return key
-
-
-def display_with_id(material_id: Any, names: dict[str, str] | None = None) -> str:
-    """生成展示文本：配置了别名时显示 `别名（ID）`，否则只显示 ID。
-
-    别名与 ID 不同时才附带原 ID，保证任何改动都可追溯到稳定键。
-    """
-    key = _clean(material_id)
-    name = display_name(key, names)
-    if name and name != key:
-        return f"{name}（{key}）"
-    return name
-
-
-def template_from_ids(material_ids: list[Any]) -> dict[str, str]:
-    """由材料 ID 列表生成"键=值"的初始字典模板，供用户编辑。"""
-    result: dict[str, str] = {}
-    for material_id in material_ids:
-        key = _clean(material_id)
-        if key and key not in result:
-            result[key] = key
-    return dict(sorted(result.items()))
-
-
-def template_from_directory(templates_dir: str) -> dict[str, str]:
-    """从模板目录的文件名（去扩展名）生成初始字典模板。"""
-    ids: list[str] = []
-    if os.path.isdir(templates_dir):
-        for name in os.listdir(templates_dir):
-            if name.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")):
-                ids.append(os.path.splitext(name)[0])
-    return template_from_ids(ids)
-
-
-def save_template(material_ids: list[Any], path: str | None = None) -> str | None:
-    """写入初始字典模板（键=值）；返回路径，失败返回 None。
-
-    只用于首次生成/补全模板，不会覆盖已有字典（避免抹掉用户改过的显示名）。
-    """
-    target = path or default_path()
-    if os.path.exists(target):
-        existing = load(target)
-        if existing:
-            return None
-    payload = template_from_ids(material_ids)
-    ok = storage.save_raw(payload, target)
-    return target if ok else None

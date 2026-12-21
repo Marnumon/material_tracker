@@ -1,4 +1,4 @@
-"""阶段4存储/比较测试：合成数据，验证 schema 封装与差值边界。"""
+"""存储/比较测试：合成数据，验证 schema 封装与差值边界。"""
 
 import numpy as np
 
@@ -349,11 +349,9 @@ def test_analyze_round_keeps_disjoint_rejected_for_incompatible_layout(monkeypat
         return FrameLayout(
             columns=columns,
             card_width=156.0,
-            card_height=176.0,
             col_period=181.0,
             row_period=181.0,
             image_width=2400,
-            image_height=1080,
         )
 
     frames = {
@@ -387,11 +385,9 @@ def test_analyze_round_appends_disjoint_frame_when_layout_isomorphic(monkeypatch
         return FrameLayout(
             columns=columns,
             card_width=width,
-            card_height=176.0,
             col_period=181.0,
             row_period=181.0,
             image_width=2400,
-            image_height=1080,
         )
 
     frames = {

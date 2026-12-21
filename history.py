@@ -146,30 +146,3 @@ def collect_tasks(tasks_dir: str | None = None) -> list[dict[str, Any]]:
         if summary is not None:
             tasks.append(summary)
     return tasks
-
-
-def collect_materials(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """生成材料跨任务序列；缺失的一侧记为 None，不把缺失当作 0。"""
-    rows: dict[str, dict[str, Any]] = {}
-    for item in tasks:
-        before = item.get("materials", {}).get("before", {})
-        after = item.get("materials", {}).get("after", {})
-        if not isinstance(before, dict):
-            before = {}
-        if not isinstance(after, dict):
-            after = {}
-        for material_id in set(before) | set(after):
-            row = rows.setdefault(
-                str(material_id), {"material_id": str(material_id), "tasks": {}}
-            )
-            b = before.get(material_id)
-            a = after.get(material_id)
-            row["tasks"][item["task_id"]] = {
-                "before": b,
-                "after": a,
-                "delta": a - b if b is not None and a is not None else None,
-            }
-    return sorted(
-        rows.values(),
-        key=lambda row: (-len(row["tasks"]), str(row["material_id"])),
-    )

@@ -5,7 +5,7 @@
 - 用 pynput 注册全局热键，触发截图。
 - 提供“手动多截图会话”，供用户边滚背包边截图。
 
-第三方依赖采用延迟 import，保持骨架阶段“import 不崩溃”的特性。
+第三方依赖采用延迟 import，保持未安装依赖时 import 本模块也不崩溃。
 """
 
 import os
@@ -15,22 +15,15 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-# 游戏窗口匹配参数（阶段1 按实际情况调整）
+# 游戏窗口匹配参数
 WINDOW_TITLE_KEYWORD = "洛克王国"
-WINDOW_CLASS_NAME = ""
-
-# 截图保存路径（相对项目根目录）
-SCREENSHOT_PATH = os.path.join("data", "latest_screenshot.png")
-
-# 手动多截图帧目录
-FRAMES_DIR = os.path.join("data", "frames")
 
 
 class GameCapture:
     """游戏窗口截图器（单帧）。
 
     封装 wgc_python 的 WindowCapture，负责：
-    - 按窗口标题/类名匹配游戏窗口
+    - 按窗口标题匹配游戏窗口
     - 捕获单帧图像并返回 BGR numpy 数组
     - 保存截图到本地文件
     """
@@ -38,10 +31,8 @@ class GameCapture:
     def __init__(
         self,
         title_keyword: str = WINDOW_TITLE_KEYWORD,
-        class_name: str = WINDOW_CLASS_NAME,
     ) -> None:
         self.title_keyword = title_keyword
-        self.class_name = class_name
         self._capture: Any = None
         self._lock = threading.Lock()
 
@@ -85,7 +76,7 @@ class GameCapture:
             return None
 
     @staticmethod
-    def save(frame: np.ndarray, path: str = SCREENSHOT_PATH) -> bool:
+    def save(frame: np.ndarray, path: str) -> bool:
         """把截图保存为图片文件，成功返回 True。"""
         try:
             import cv2
@@ -130,7 +121,7 @@ class ManualCaptureSession:
         self._paths: list[str] = []
         self._counter = 0
         self._active = False
-        self._dir = FRAMES_DIR
+        self._dir = ""
 
     @staticmethod
     def _next_frame_number(directory: str) -> int:
@@ -142,13 +133,12 @@ class ManualCaptureSession:
                 highest = max(highest, int(match.group(1)))
         return highest
 
-    def start(self, directory: str = FRAMES_DIR) -> None:
+    def start(self, directory: str) -> None:
         """开启新会话，不删除任何旧帧。
 
         Args:
-            directory: 本轮截图保存目录。默认沿用 data/frames/；BEFORE 与
-                AFTER 应各自传入独立目录（如 data/frames/before、
-                data/frames/after），避免两轮帧混在同一目录。
+            directory: 本轮截图保存目录（每轮独立，如 task.round_directory 返回的
+                路径），避免 BEFORE / AFTER 帧混在同一目录。
         """
         with self._lock:
             os.makedirs(directory, exist_ok=True)
@@ -189,7 +179,7 @@ class ManualCaptureSession:
 
 def start_manual_capture_hotkey(
     session: Optional[ManualCaptureSession] = None,
-    directory: str = FRAMES_DIR,
+    directory: str = "",
     on_finish: Optional[Callable[[ManualCaptureSession], None]] = None,
     restart_on_finish: bool = True,
 ) -> tuple[Any, ManualCaptureSession]:
@@ -212,6 +202,8 @@ def start_manual_capture_hotkey(
     """
     from pynput import keyboard
 
+    if not directory:
+        raise ValueError("必须指定本轮截图保存目录")
     session = session or ManualCaptureSession()
     session.start(directory)  # 程序启动即开启第一轮会话
 

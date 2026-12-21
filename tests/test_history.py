@@ -22,7 +22,6 @@ def _snapshot(task_id: str, phase: str, materials: dict[str, int]) -> dict:
         "ignored_stack_count": 0,
         "failure_reason": "",
         "resolution_notes": [],
-        "ignored_count": 0,
     }
 
 
@@ -136,21 +135,3 @@ def test_collect_tasks_prefers_report_data_and_counts_corrections(tmp_path) -> N
     assert task["after_total"] == 12
     assert task["net_delta"] == 2
     assert task["correction_count"] == 1
-
-
-def test_collect_materials_keeps_missing_side_as_none() -> None:
-    tasks = [
-        {
-            "task_id": "t1",
-            "materials": {"before": {"wood": 3}, "after": {}},
-        },
-        {
-            "task_id": "t2",
-            "materials": {"before": {}, "after": {"wood": 5}},
-        },
-    ]
-    rows = history.collect_materials(tasks)
-    assert len(rows) == 1
-    assert rows[0]["material_id"] == "wood"
-    assert rows[0]["tasks"]["t1"] == {"before": 3, "after": None, "delta": None}
-    assert rows[0]["tasks"]["t2"] == {"before": None, "after": 5, "delta": None}

@@ -1,4 +1,4 @@
-"""阶段 4：前后库存快照差值计算。
+"""前后库存快照差值计算。
 
 职责：
 - 比较 BEFORE / AFTER 两个库存快照，计算每种材料的数量变化。
@@ -25,7 +25,7 @@ from models.schema import (
 # 数量低于该值的无法比较项影响可忽略，标低醒目级别。
 _LOW_QUANTITY_MAX = 100
 # 数量突变校验：双边都存在的材料，若前后倍数 >= 该阈值且基数足够大，
-# 则视为疑似 OCR 误读（如末位多读一位导致的 3~4 倍放大），标待复核。
+# 则视为疑似识别误读（如末位多读一位导致的 3~4 倍放大），标待复核。
 # 真实采集增长在三个真实任务里最高仅 1.34 倍，2.0 留足裕度。
 _JUMP_RATIO = 2.0
 # 基数下限：小额数量翻倍（如 3->9）是正常波动，不值得标待复核。
@@ -175,7 +175,7 @@ def compare_snapshots(
     result.decreased.sort(key=by_magnitude)
 
     # 待复核来自三处：快照本身含待复核项、无法可靠比较的单边材料、
-    # 以及双边数量的突变（疑似 OCR 末位误读）。
+    # 以及双边数量的突变（疑似识别末位误读）。
     jumps = [d for d in result.net if d.reason]
     review = (
         before.completeness == "needs_review"
