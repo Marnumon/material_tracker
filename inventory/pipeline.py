@@ -17,6 +17,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+import app_paths
 from inventory.association import (
     CellObservation,
     FrameCells,
@@ -232,7 +233,7 @@ def analyze_round(
         task_id / phase: 写入快照的标识。
         identity / quantity: 可注入的识别器（测试用），默认使用真实识别器。
     """
-    templates_dir = str(Path(__file__).resolve().parents[1] / "resources" / "templates")
+    templates_dir = app_paths.templates_dir()
     recognizer_id = identity if identity is not None else IdentityRecognizer(templates_dir)
     recognizer_qty = quantity if quantity is not None else QuantityRecognizer()
 

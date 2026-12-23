@@ -14,7 +14,9 @@ import os
 import re
 from datetime import datetime
 
-TASKS_DIR = os.path.join("data", "tasks")
+import app_paths
+
+TASKS_DIR = app_paths.tasks_dir()
 CURRENT_TASK_PATH = os.path.join(TASKS_DIR, "current_task.json")
 
 PHASE_BEFORE = "before"

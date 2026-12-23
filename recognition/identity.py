@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+import app_paths
 from models.schema import (
     STATUS_FAILED,
     STATUS_NEEDS_REVIEW,
@@ -114,13 +115,15 @@ class IdentityRecognizer:
 
     def __init__(
         self,
-        templates_dir: str = os.path.join("resources", "templates"),
+        templates_dir: str | None = None,
         templates: list[tuple[str, np.ndarray]] | None = None,
         scores: tuple[float, float] = (_SCORE_OK, _SCORE_REVIEW),
         margin: float = _MARGIN_OK,
         scales: tuple[float, ...] | None = None,
         weak_scores: tuple[float, float] = (_SCORE_WEAK, _MARGIN_WEAK),
     ) -> None:
+        if templates_dir is None:
+            templates_dir = app_paths.templates_dir()
         self._items = templates if templates is not None else load_templates(templates_dir)
         if not self._items:
             raise ValueError(f"没有可用模板：{templates_dir}")

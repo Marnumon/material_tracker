@@ -15,15 +15,15 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import app_paths
 from modules import storage
 
 DEFAULT_FILENAME = "task_notes.json"
 
 
 def default_path() -> str:
-    """返回默认字典路径：data/task_notes.json（相对项目根）。"""
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(root, "data", DEFAULT_FILENAME)
+    """返回默认字典路径：程序根目录下 data/task_notes.json。"""
+    return os.path.join(app_paths.data_dir(), DEFAULT_FILENAME)
 
 
 def _clean(value: Any) -> str:

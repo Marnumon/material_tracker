@@ -32,6 +32,7 @@ import sys
 import threading
 from typing import Any, Callable, Iterable
 
+import app_paths
 import history
 import report_data
 from inventory import (
@@ -54,7 +55,8 @@ STATUS_DONE = "done"
 STATUS_RUNNING = "running"
 STATUS_LABELS = {STATUS_DONE: "完成", STATUS_RUNNING: "进行中"}
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = app_paths.app_root()
+RESOURCE_ROOT = app_paths.resources_dir()
 DONE = object()
 
 # 资源统一放在 resources/ 下：结算面板图标优先取 material_icons，
@@ -76,9 +78,9 @@ CAPTURE_THUMBS_MIN_HEIGHT = 104
 # 软件窗口图标：取自材料图标里的向阳花，裁掉透明边距后逐帧生成多尺寸 ICO，
 # 覆盖 tkinter 默认羽毛图标；Windows 任务栏取 32px 帧时也能保持清晰。
 APP_ICON_SOURCE = os.path.join(
-    PROJECT_ROOT, "resources", "material_icons", "向阳花.png"
+    RESOURCE_ROOT, "material_icons", "向阳花.png"
 )
-APP_ICON_FILE = os.path.join(PROJECT_ROOT, "resources", "app_icon.ico")
+APP_ICON_FILE = os.path.join(RESOURCE_ROOT, "app_icon.ico")
 
 # 采集物分两类：这四种 material_id 归为「矿」，其余归为「花」。
 # 用稳定的 material_id（而非显示名）判定，改显示名不影响分类。
@@ -959,9 +961,25 @@ def status_text(task_id: str | None = None) -> str:
 
 # ---- 子进程管理（stop 需要能立即终止正在采集的进程）----
 def build_command(kind: str, task_id: str | None = None) -> list[str]:
-    """根据动作生成子进程 argv。kind: capture_before/capture_after/analyze。"""
+    """根据动作生成子进程 argv。kind: capture_before/capture_after/analyze。
+
+    打包态没有外部脚本与解释器：统一通过同一个 exe 的 --cli-* 分支自调用；
+    源码态保持原有 python main.py / analyze.py 调用。
+    """
     py = sys.executable
     root = PROJECT_ROOT
+    if app_paths.is_frozen():
+        if kind in ("capture_before", "capture_after"):
+            phase = "before" if kind == "capture_before" else "after"
+            args = [py, "--cli-capture", "--phase", phase]
+            if task_id:
+                args += ["--task-id", task_id]
+            return args
+        if kind == "analyze":
+            if not task_id:
+                raise ValueError("分析需要 task_id")
+            return [py, "--cli-analyze", "--task-id", task_id]
+        raise ValueError(f"未知动作：{kind!r}")
     if kind == "capture_before":
         args = [py, os.path.join(root, "main.py"), "--phase", "before"]
         if task_id:
